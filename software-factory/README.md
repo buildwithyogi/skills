@@ -61,15 +61,14 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
 | ux-designer | the repo's UX design system; prototype/UI.md lens — writes ux-design.md + static mockup, never code; plain-writing (issue comment) |
 | builder | implement, tdd, codebase-design, diagnosing-bugs, plain-writing (PR body) |
 | reviewer-security | code-review (diff process) + security checklist |
-| reviewer-ux | prototype/UI.md lens + experience & visual checklist |
-| reviewer-code | code-review (Standards + Spec), tdd |
+| reviewer-code | code-review (Standards + Spec), tdd, prototype/UI.md lens (UX: errors, copy, accessibility, design system) |
 | reviewer-adversary | none — reads only spec + diff (not build.md), tries to break each AC with throwaway repro scripts; blockers need a repro; plain-writing (epic-check.md) |
 | ux-tester | Playwright (headless) against the app it starts locally; plain-writing (PR comment) |
 | approver | codebase-design, plain-writing (reason + notes for the human) |
 
 ## Safety rails
 - **State script** (`skills/factory/scripts/factory.py`): the only writer of `board.json`. Stage
-  moves are validated (four PASS reviews + green tests before approval, UI jobs can't skip the UX
+  moves are validated (three PASS reviews + green tests before approval, UI jobs can't skip the UX
   test, max review rounds), and reviews → approval → merge are pinned to one commit — anything
   pushed after approval goes back to review.
 - **Guard hook** (`hooks/guard.py`, PreToolUse on Bash): for the factory's agents always, for a

@@ -103,14 +103,34 @@ class TransitionTest(Base):
         self.ok("transition", "42-rate-limit", "needs-human", "--note", "doubt")
         self.assertEqual(self.job("42-rate-limit")["note"], "doubt")
 
-    def test_approve_needs_four_pass_and_tests(self):
+    def test_approve_needs_three_pass_and_tests(self):
         self.add()
         self.to_review()
         self.ok("round-set", "42-rate-limit", "tests=PASS", "uxTest=SKIPPED")
-        for r in ("security", "ux", "code"):
+        for r in ("security", "code"):
             self.ok("review", "42-rate-limit", r, "--verdict", "PASS")
         self.assertEqual(self.run_cli("transition", "42-rate-limit", "approve")[0], 2)
         self.ok("review", "42-rate-limit", "adversary", "--verdict", "PASS")
+        self.ok("transition", "42-rate-limit", "approve")
+
+    def test_reviewers_are_security_code_adversary(self):
+        self.assertEqual(factory.REVIEWERS, ("security", "code", "adversary"))
+        self.add()
+        self.to_review()
+        self.assertEqual(self.run_cli("review", "42-rate-limit", "ux", "--verdict", "PASS")[0], 1)
+
+    def test_legacy_round_with_ux_key_still_approves(self):
+        self.add()
+        self.to_review()
+        path = os.path.join(self.d, "board.json")
+        with open(path) as f:
+            board = json.load(f)
+        board["jobs"][0]["rounds"][-1]["reviews"]["ux"] = "pending"  # round opened by 0.9.x
+        with open(path, "w") as f:
+            json.dump(board, f)
+        self.ok("round-set", "42-rate-limit", "tests=PASS", "uxTest=SKIPPED")
+        for r in factory.REVIEWERS:
+            self.ok("review", "42-rate-limit", r, "--verdict", "PASS")
         self.ok("transition", "42-rate-limit", "approve")
 
     def test_ui_job_cannot_skip_ux_test(self):

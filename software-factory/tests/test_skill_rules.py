@@ -97,7 +97,7 @@ class SkillRulesTest(unittest.TestCase):
         builder = read("agents", "builder.md")
         self.assertIn("UX-DESIGN-GAP", builder)
         self.assertIn("UX-DESIGN-GAP", self.skill)
-        for agent in ("builder", "reviewer-ux", "ux-tester", "approver"):
+        for agent in ("builder", "reviewer-code", "ux-tester", "approver"):
             self.assertIn("ux-design.md", read("agents", agent + ".md"), agent)
         planner = read("agents", "planner.md")
         self.assertIn("T0: UX design system", planner)
@@ -105,11 +105,67 @@ class SkillRulesTest(unittest.TestCase):
         self.assertIn("Screens:", read("agents", "spec-writer.md"))
 
     def test_reviewers_do_not_run_the_suite(self):
-        for r in ("code", "security", "ux"):
+        for r in ("code", "security"):
             text = read("agents", "reviewer-%s.md" % r)
             self.assertIn("tests.txt", text)
             self.assertIn("delta", text)
             self.assertNotIn("you may run tests", text)
+
+    def test_no_separate_ux_reviewer(self):
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "agents", "reviewer-ux.md")))
+        texts = [self.skill, read("README.md"),
+                 read("skills", "factory", "templates", "README.md"),
+                 read("skills", "factory", "templates", "dashboard.html"),
+                 read(".claude-plugin", "plugin.json"),
+                 read(".claude-plugin", "marketplace-entry.json")]
+        texts += [read("agents", n) for n in sorted(os.listdir(os.path.join(ROOT, "agents")))]
+        for text in texts:
+            self.assertNotIn("reviewer-ux", text)
+            self.assertNotIn("review-ux", text)
+            self.assertNotIn("UX reviewer", text)
+            self.assertNotRegex(text, r"(?i)four (PASS )?review|all four|four parallel|4 parallel")
+        code = read("agents", "reviewer-code.md")
+        self.assertIn("## UX", code)  # the code reviewer now owns the static UX checks
+        self.assertIn("prototype/UI.md", code)
+        self.assertIn("CLI output", code)  # formatting has an owner when the ux-tester is SKIPPED
+        self.assertIn("design-system misuse", code)  # a blocker under an approved ux-design.md
+
+    def test_round_inputs_are_precomputed(self):
+        for name in ("diff.patch", "diffstat.txt", "files.txt", "log.txt", "fix-diff.patch"):
+            self.assertIn(name, self.skill)
+        for r in factory.REVIEWERS:
+            text = read("agents", "reviewer-%s.md" % r)
+            self.assertIn("diffstat.txt", text, r)
+            self.assertIn("fix-diff.patch", text, r)
+            # reviewers read the precomputed files instead of re-running the diffs
+            self.assertNotIn("git diff <base>...<Head>", text, r)
+            self.assertNotIn("git diff <Previous round head>..<Head>", text, r)
+            self.assertNotIn("git log --reverse --stat", text, r)
+        self.assertIn("log.txt", read("agents", "reviewer-code.md"))
+        adv = read("agents", "reviewer-adversary.md")
+        do_not_read = adv[adv.index("**Do not read**"):].split("\n- ")[0]
+        self.assertIn("log.txt", do_not_read)  # commit messages are builder claims
+
+    def test_adversary_is_sized_to_the_change(self):
+        adv = read("agents", "reviewer-adversary.md")
+        approver = read("agents", "approver.md")
+        self.assertIn("effort: high", adv)
+        self.assertNotIn("xhigh", adv)
+        self.assertIn("two new attacks", adv)  # lighter delta rounds
+        self.assertNotIn("three new", adv)
+        self.assertIn("in this round or an earlier one", adv)  # delta rounds need not re-cover ACs
+        self.assertIn("callers of anything in `fix-diff.patch`", adv)  # fix regressions stay in scope
+        self.assertIn("Small change never applies", adv)  # epic mode has no diffstat
+        # one orchestrator-computed value decides the floor, for adversary and approver alike
+        self.assertIn("--numstat", self.skill)
+        self.assertIn("small-change: yes|no", self.skill)
+        self.assertIn("Small change: <yes|no>", self.skill)
+        self.assertIn("Small change: yes", adv)
+        self.assertIn("small-change: yes", approver)
+        floor = re.compile(r"full mode: (\w+)\b.*?one per AC, at least (\w+).*?delta mode: (\w+) new", re.S)
+        a, b = floor.search(adv), floor.search(approver)
+        self.assertTrue(a and b)
+        self.assertEqual([w.replace("attacks", "").strip() for w in a.groups()], list(b.groups()))
 
     def test_builder_and_approver_contracts(self):
         self.assertIn("SPEC-GAP", read("agents", "builder.md"))
@@ -149,7 +205,7 @@ class SkillRulesTest(unittest.TestCase):
         for name in ("spec-writer", "planner", "ux-designer", "builder", "approver", "ux-tester",
                      "reviewer-adversary"):
             self.assertIn("plain-writing/SKILL.md", read("agents", name + ".md"), name)
-        for name in ("reviewer-code", "reviewer-security", "reviewer-ux"):
+        for name in ("reviewer-code", "reviewer-security"):
             self.assertNotIn("plain-writing", read("agents", name + ".md"), name)
 
     def test_plugin_manifest(self):
