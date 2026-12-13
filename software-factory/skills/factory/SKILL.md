@@ -1,7 +1,7 @@
 ---
 name: factory
-description: Run the software factory — grill the user, write specs as GitHub issues with dependencies, build independent tickets in parallel, review, and merge only through PRs (flagged for a human when in doubt). Use for "/factory <feature>", "/factory plan <epic>", "/factory run", "/factory approve <id>", "/factory rework <id> <note>", "/factory setup".
-argument-hint: "<feature> | plan <epic> | run | next | approve <job-id> | rework <job-id> <note> | unlock | setup"
+description: Run the software factory — grill the user, write specs as GitHub issues with dependencies, design UI tickets for human approval first, build independent tickets in parallel, review, and merge only through PRs (flagged for a human when in doubt). Use for "/factory <feature>", "/factory plan <epic>", "/factory run", "/factory approve <id>", "/factory rework <id> <note>", "/factory ux-design-approve <id>", "/factory ux-design-rework <id> <notes>", "/factory ux-design-waive <id> <reason>", "/factory setup".
+argument-hint: "<feature> | plan <epic> | run | next | approve <job-id> | rework <job-id> <note> | ux-design-approve <job-id> | ux-design-rework <job-id> <notes> | ux-design-waive <job-id> <reason> | unlock | setup"
 disable-model-invocation: true
 ---
 
@@ -30,7 +30,10 @@ Arguments: `$ARGUMENTS`
  └──────┬───────┘
         ▼   scheduler: every READY ticket runs in parallel (max_parallel)
  ┌──────────────────────────────────────────────────────────────────┐
- │ per ticket:  spec-writer ─► builder ─► opens PR (never merges)   │
+ │ per ticket:  spec-writer ─► UI job? ux-designer ─► ux-design.md +   │
+ │              mockup on the issue ─► YOU approve the design ◄─┐   │
+ │              (/factory ux-design-approve | ux-design-rework ───────┘)   │
+ │              ─► builder ─► opens PR (never merges)                │
  │              ─► you run the tests once (red → back to builder)    │
  │              ─► security · ux · code · adversary in parallel      │
  │                 (round 1 full; later rounds review the fix diff)  │
@@ -55,12 +58,14 @@ Readiness of a ticket (blockers come from the issue's native "blocked by" links)
 | --- | --- |
 | all blockers `merged` | start now, branch from `main` |
 | a blocker is `pr-open` (approved, PR not yet merged) and every other blocker is merged | **stack**: branch from the blocker's branch, PR targets that branch |
-| a blocker is anywhere else (blocked/spec/build/review/ux-queue/ux-test/approve/`needs-human`/`closed`), or two blockers are unmerged | wait |
+| a blocker is anywhere else (blocked/spec/ux-design/ux-design-review/build/review/ux-queue/ux-test/approve/`needs-human`/`closed`), or two blockers are unmerged | wait |
+| a UI ticket shares a screen (`screens`) with a ticket whose design is not approved yet | wait — designs of one screen happen one at a time |
+| a UI ticket while a ux-design-system ticket is not merged | wait — every design uses the one UX design system |
 
 `F ready` applies this table (and `max_parallel`, and the halt) — do what it prints.
 
 Agents ship in this plugin and are namespaced `software-factory:<name>` — `planner`,
-`spec-writer`, `builder`, `reviewer-security`, `reviewer-ux`, `reviewer-code`,
+`spec-writer`, `ux-designer`, `builder`, `reviewer-security`, `reviewer-ux`, `reviewer-code`,
 `reviewer-adversary`, `ux-tester`, `approver`. Plugin root: `${CLAUDE_PLUGIN_ROOT}`; templates in
 `${CLAUDE_PLUGIN_ROOT}/skills/factory/templates/`; the skills the agents follow (including
 `grilling` and `grill-with-docs`, which **you** follow) are in `${CLAUDE_SKILL_DIR}/library/`.
@@ -84,7 +89,12 @@ only writer of `board.json`, validates every move, and appends each one to
 | `F review <id> <reviewer> --file <review file>` | record a verdict from the file's first line (exit 4 = unreadable) |
 | `F round-set <id> tests=PASS\|FAILED uxTest=… ci=PASS\|FAILED\|flaky\|none ciReason=… ciRerun=<sha>` | current-round facts |
 | `F set <id> pr=57 base=… uiImpact=true\|false risk=a,b note=…` | job fields |
-| `F verdict <file> --kind ux\|decision` | read `ux-test.md` / `decision.md` strictly |
+| `F set <id> uxDesignNeed=yes\|no screens=/a,/b uxDesignSystem=true` | design fields; `uxDesignNeed` only tightens (`""`→no/yes, no→yes) |
+| `F ux-design-approve <id>` | the human approved the design: pins it to the current spec.md + ux-design.md (stage stays `ux-design-review`) |
+| `F ux-design-waive <id> --reason "…"` | **human only**: ship without a design (`uxDesignNeed=waived`) |
+| `F ux-design-peers <id>` | jobs sharing a screen: `id · stage · approved\|in-flight\|none · screens · ux-design.md` |
+| `F ux-design-artifact <id\|ux-design-system> --slug <uuid> --url <url> --version <v> [--rebind "<why>"]` | bind a ticket (or the repo's UX design system) to its one Claude artifact; refuses a second owner or a silent slug change |
+| `F verdict <file> --kind ux\|decision\|ux-design` | read `ux-test.md` / `decision.md` / `ux-design.md` strictly |
 | `F decision <id> APPROVE --sha <sha> [--human]` · `F decision <id> ESCALATE` | approval, pinned to the reviewed commit |
 | `F merge-check <id> --head <current PR head>` | prints the exact merge command, or refuses |
 | `F rework <id>` | human rework: back to `build`, round budget reset |
@@ -117,7 +127,9 @@ only writer of `board.json`, validates every move, and appends each one to
 7. **One scheduler per repo.** Every command that changes state holds the run lock.
 
 Rules 1–2 are also enforced by the plugin's `PreToolUse` hook (`hooks/guard.py`): for factory
-agents always, and for this session while the run lock is held, it blocks pushes to `main`,
+agents always, for a session run as the orchestrator agent
+(`claude --agent software-factory:orchestrator`) always, and for any other session while the run
+lock is held, it blocks pushes to `main`,
 `--force`, `--no-verify`, `--admin`, agent-issued merges and unpinned merges. A blocked command is
 the rule working — do not rephrase it to get past the hook.
 
@@ -134,6 +146,10 @@ factory/plans/<slug>/decisions.md     grilling output (you)        — binding f
 factory/plans/<slug>/plan.md          planner: ticket breakdown
 factory/jobs/<id>/ticket.md           copy of the GitHub issue body (you)
 factory/jobs/<id>/spec.md             spec-writer
+factory/jobs/<id>/ux-design.md           ux-designer: the design contract (first line UX-DESIGN: READY|CONFLICT|OPEN QUESTIONS)
+factory/jobs/<id>/ux-design.html         ux-designer: static mockup (illustration only)
+factory/jobs/<id>/ux-design-system.md    ux-designer: proposed UX design system (ux-design-system job only)
+factory/jobs/<id>/ux-design/             ux-designer: shots/, issue-comment.md, round-<D>/ history; you: feedback-<D>.md
 factory/jobs/<id>/build.md            builder
 factory/jobs/<id>/round-N/tests.txt                         you: the round's test run (cmd, sha, exit code, output tail)
 factory/jobs/<id>/round-N/review-{security,ux,code,adversary}.md      reviewers
@@ -164,7 +180,13 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
   "blockedBy": ["41-token-store"],         // job ids; mirrors the issue's native blocked-by links
   "branch": "factory/42-rate-limiting",
   "base": "main",                          // or the blocker's branch when stacked
-  "stage": "review",   // blocked | spec | build | review | ux-queue | ux-test | approve | pr-open | merged | needs-human | closed
+  "stage": "review",   // blocked | spec | ux-design | ux-design-review | build | review | ux-queue | ux-test | approve | pr-open | merged | needs-human | closed
+  "uxDesignNeed": "yes",  // "" undecided | no | yes | waived (human); only tightens via `F set`
+  "uxDesignSystem": false, // this job creates the UX design system; other UI jobs wait for its merge
+  "screens": ["/settings"], "uxDesignRound": 1,
+  "uxDesignApproval": { "spec": "<sha256>", "ux-design": "<sha256>", "round": 1, "verdict": "READY", "at": "…", "artifactVersion": "<v>" },
+  "uxDesignArtifact": { "slug": "<uuid>", "url": "https://claude.ai/…", "version": "<v>", "at": "…" },  // null = not published as an artifact
+  // board level: "uxDesignSystemArtifact": { … same shape … } — the repo's one ux-design-system artifact
   "round": 2, "roundBase": 0,              // roundBase: round count at the last human rework
   "sha": "<head the current round reviews>", "approvedSha": "",
   "reviews": { "security": "CHANGES", "ux": "pending", "code": "PASS", "adversary": "CHANGES" },
@@ -208,14 +230,15 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
      (a board from an older plugin version with `NNN-` ids: finish or close those jobs first);
    - append `factory/` and `.worktrees/` to `.git/info/exclude` if missing (local-only, no commit);
    - create the labels (idempotent, `gh label create <name> --force`): `factory`, `epic`,
-     `ready`, `blocked`, `in-progress`, `factory-approved`, `needs-human-review`;
+     `ready`, `blocked`, `in-progress`, `factory-approved`, `needs-human-review`, and the design
+     labels `needs-ux-design`, `ux-design-review`, `ux-design-approved`;
    - `dashboard.html` is refreshed from the template on every setup (it holds no state);
    - offer (AskUserQuestion) a `.claude/settings.json` that prompts teammates to install this
      plugin. If accepted, ship it as a PR from branch `factory/setup` and **flag it for human
      review** (it is config) — never commit it to `main`.
 3. Skills dir is the bundled library: `${CLAUDE_SKILL_DIR}/library` (resolve to an absolute path).
    Check it has `grilling`, `grill-with-docs`, `to-spec`, `implement`, `tdd`, `code-review`,
-   `to-tickets`, `domain-modeling`. Missing → the plugin install is broken; stop and say so.
+   `to-tickets`, `domain-modeling`, `plain-writing`. Missing → the plugin install is broken; stop and say so.
 4. Inspect the repo (manifest files, test dirs, lint configs, README/CONTRIBUTING/CLAUDE.md,
    CONTEXT.md, docs/adr) and write `factory/profile.md`:
    ```
@@ -227,6 +250,7 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    test: <cmd, or "undecided">
    lint: <cmd or none>
    has_ui: <yes|no|undecided>
+   ux_design_system: <paths/URLs of the UX design system, or none>   # read by ux-designer, builder, reviewer-ux
    max_parallel: 3
    main_protected: <yes|no>
    no_ci: <human|allow>             # what a PR with no checks needs: a human approve, or nothing
@@ -267,6 +291,11 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    No Node → say so; UI jobs will be `BLOCKED` until it is fixed.
    `risk_globs`: start from the default, add what this repo's layout calls for, and confirm the
    list with the user in the same question.
+   **UX design system** (when `has_ui: yes`): look for `docs/ux-design-system.md`, `docs/design-system*`, token/theme files
+   (`tokens.*`, `theme.*`, `tailwind.config.*`, CSS custom-property files), a component library in
+   the manifest (MUI, Chakra, Radix, shadcn, Ant, a workspace UI package) and Storybook
+   (`.storybook/`). Show what you found in the same question; the user may add paths or a URL
+   (Figma, Storybook, a guide). Nothing → `ux_design_system: none` (the first UI work creates one).
    Empty repo → `stack: undecided`; the grilling picks the stack, the first ticket scaffolds it,
    and you re-run setup after that ticket merges. Re-run setup after a plugin update.
 
@@ -300,11 +329,13 @@ Before any spec or ticket exists, run the `grill-with-docs` skill **yourself, in
 4. **Publish to GitHub** on approval (blockers first, so you have real issue numbers):
    - Epic: `gh issue create --label factory,epic --title "Epic: <epic>"` with a body of the
      decisions summary (each D<n> one line, ADR links) and a task list `- [ ] #N` filled in
-     after the tickets exist.
+     after the tickets exist. With 2 or more tickets, add a Mermaid `flowchart` of the ticket
+     dependencies (`#N` nodes, blocker → blocked) in the same edit.
    - Each ticket: `gh issue create --label factory,ready|blocked` (use `blocked` if it has
-     blockers), title = ticket title, body = the to-tickets template (`## Parent #<epic>`,
-     `## What to build`, `## Acceptance criteria`, `## Decisions`, `## Blocked by` as
-     `- #N`/`None - can start immediately`).
+     blockers; add `needs-ux-design` when the plan says `UI: yes`), title = ticket title, body =
+     the to-tickets template (`## Parent #<epic>`, `## What to build`, `## Acceptance criteria`,
+     `## Decisions`, `## Blocked by` as `- #N`/`None - can start immediately`) plus, for UI
+     tickets, a line `UX design: required — screens: <Screens>`.
    - Link each ticket as a sub-issue of the epic and set native dependencies:
      `ID=$(gh api repos/<repo>/issues/<N> --jq .id)`;
      `gh api -X POST repos/<repo>/issues/<epic>/sub_issues -F sub_issue_id=$ID`;
@@ -313,7 +344,9 @@ Before any spec or ticket exists, run the `grill-with-docs` skill **yourself, in
      only record, say so in the epic, and read dependencies from board.json instead.
 5. Add one board entry per ticket with `F add` — id = `<issue>-<slug>` (the ticket's issue
    number + kebab title, ≤4 words), `--epic <epic>`, `--epic-base $(git rev-parse origin/main)`,
-   `--blocked-by` the blockers' job ids. Stage is `blocked` (meaning "not started yet"; with no
+   `--blocked-by` the blockers' job ids; for a `UI: yes` ticket also
+   `F set <id> uxDesignNeed=yes screens=<Screens>` (T0 UX design system: `uxDesignSystem=true uxDesignNeed=yes`).
+   Stage is `blocked` (meaning "not started yet"; with no
    blockers it is simply queued and the scheduler promotes it). Append to `factory/backlog.md`: `- [ ] #<N> <title> {plan: <slug>#T<n>, after: #a,#b}`.
 6. Report: epic #, N tickets, which start immediately in parallel. Then run **`run`**.
 
@@ -322,7 +355,8 @@ Before any spec or ticket exists, run the `grill-with-docs` skill **yourself, in
 Run **Grill**, then treat it as a one-ticket plan. Create the GitHub issue first (label
 `factory,in-progress`, body = the decisions summary) — its number makes the job id
 `<issue>-<slug>`, unique across every clone; `F add` it (`--plan <slug>`, so the Spec step
-finds `factory/plans/<slug>/decisions.md`). Then run `run`: the Spec step replaces
+finds `factory/plans/<slug>/decisions.md`). If the grilling showed it changes UI, add the
+`needs-ux-design` label and `F set <id> uxDesignNeed=yes`. Then run `run`: the Spec step replaces
 the issue body with spec.md. No epic, no dependencies.
 
 ### `run` (alias `next`) — the scheduler
@@ -351,7 +385,8 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    the workspace and start it (`F transition <id> spec`, and `F set <id> base=<base>` when stacked):
    `git worktree add .worktrees/<id> -b factory/<id> <base>` where `<base>` is `main`, or for a
    stacked job `factory/<blocker-id>` (set `base` on the board). Set the issue label `in-progress`,
-   remove `ready`/`blocked`.
+   remove `ready`/`blocked`. A job re-promoted after waiting for a design (its worktree and
+   spec.md exist, `uxDesignNeed` is set) skips the worktree and the Spec step: go to **UX design**.
 3. **Drive every active job one step**, and **issue the Agent calls for all jobs that need one in
    a single message** so independent tickets truly run in parallel. As each agent returns,
    advance only that job; others keep going. Each job's steps:
@@ -363,15 +398,93 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    - No `## Acceptance Criteria` otherwise → flag.
    - Post spec.md on the issue as a comment starting `<!-- factory:spec -->` (edit the same
      comment on re-runs). For a single `<feature>` job, also make it the issue body.
+   - *Design needed?* Read the issue's labels **now, once** (`gh issue view <N> --json labels`).
+     `uxDesignNeed=yes` when spec.md says `UI: yes` **or** the issue has `needs-ux-design`;
+     otherwise `no`. `F set <id> uxDesignNeed=<yes|no>` (refused when it would loosen an earlier
+     `yes` — keep the stricter value) and, for yes, `F set <id> screens=<spec's Screens:>` and add
+     `needs-ux-design` if missing. Labels are never read again: adding the label can only add the
+     gate; removing it never skips it (only `ux-design-waive` does). Profile `ux_design_system: none`
+     and no other job has `uxDesignSystem: true` → `F set <id> uxDesignSystem=true` (this job creates
+     it). yes → **UX design**; no/waived → **Build**.
 
-   **Build.** `F transition <id> build`. Spawn `builder` named `builder-<id>`: `Job <id>. Branch factory/<id>, worktree .worktrees/<id>, Base branch <base>, issue #<N>. Read factory/jobs/<id>/spec.md, build it in the worktree, push, open the PR against <base>, write factory/jobs/<id>/build.md.`
+   **UX design.** (UI jobs.) `F transition <id> ux-design`. Refused because another job is designing
+   the same screen or the UX design system is not merged → `F transition <id> blocked --note
+   "design waits on <job>"`; `F ready` restarts it (Promote) when that settles. Remove the
+   `ux-design-review` / `ux-design-approved` labels if present. Run `F ux-design-peers <id>`. Spawn
+   `ux-designer` named `ux-designer-<id>`:
+   `Job <id>, UX design round <uxDesignRound>, repo <owner/name>, issue #<N>. Spec: factory/jobs/<id>/spec.md. UX design system job: <yes|no>. UX design system artifact: <url, or none>. UX design peers: <ux-design-peers lines, or none>. Write factory/jobs/<id>/ux-design.md, ux-design.html and ux-design/ (shots, issue-comment.md).`
+   - `F verdict factory/jobs/<id>/ux-design.md --kind ux-design`: `OPEN QUESTIONS` → pause this job,
+     grill the user on them (append to decisions.md), then `SendMessage` `ux-designer-<id>`
+     (`Answers are in decisions.md: re-design.`). Exit 4 → re-spawn once, then flag.
+   - `READY` or `CONFLICT` → `F transition <id> ux-design-review` and **UX design review**.
+
+   **UX design review** (stage `ux-design-review`: waiting on the user — it holds no parallel slot and
+   is never "stuck"; other jobs keep going).
+   1. *Publish the mockup* — **UX design artifact** (below) for `ux-design.html`; for a ux-design-system
+      job also for `ux-design-system.html` as owner `ux-design-system`. Its URL replaces
+      `{{DESIGN_HTML_URL}}` in `ux-design/issue-comment.md`.
+   2. *Publish on the issue* (GitHub is the record; `factory/` is local). Put the binding marker
+      as the comment's second line:
+      `<!-- factory:ux-design-artifact repo=<owner/name> issue=<N> job=<id> slug=<uuid|none> version=<v> -->`
+      (`slug=none` when it fell back to the evidence branch). Then from `factory/jobs/<id>/ux-design/`
+      run `gh issue comment <N> --body-file issue-comment.md --attach <each shots/*.png it
+      references>` (images only; ≤ 50). Upload fails → link the shots from the evidence branch.
+      Add label `ux-design-review`.
+   3. *Tell the user* in one line: design round D for #N is ready (READY or CONFLICT with whom), the
+      issue link, and the two commands. Do not wait: continue the loop. If nothing else is in
+      flight, end `run` and list every design waiting for review.
+   4. The user's answer arrives as `ux-design-approve` or `ux-design-rework` (below). A `CONFLICT`
+      design: name the peer job; if the user approves it, the peer's approved design is now
+      inconsistent — tell the user and offer `ux-design-rework <peer> "<align with <id>>"`.
+
+   **UX design artifact** (`publish_design(owner, file)`; owner = the job id, or `ux-design-system`).
+   One artifact per ticket and one per repo for the UX design system; rounds are versions of it,
+   never new artifacts. You publish (agents have no artifact tools).
+   1. *Read the file whole* before publishing it (an agent wrote it): it must start
+      `<!DOCTYPE html>`, carry the five `factory:*` meta tags with this repo, issue, job (or
+      `ux-design-system`) and round, and hold no secrets, tokens or real customer data. Wrong →
+      `SendMessage` the designer to fix it; never publish it as is.
+   2. *Find the binding* — only by slug, never by searching titles: the board
+      (`uxDesignArtifact` / `uxDesignSystemArtifact`); else the newest `factory:ux-design-artifact`
+      marker for this owner in the issue's comments (`gh issue view <N> --json comments`; for
+      the UX design system, the ux-design-system job's issue) — then `F ux-design-artifact` it; else none.
+   3. *Check before you write.* With a binding, `get_artifact <slug>` (version, `read` mode) and
+      `read_artifact <slug>`: its `factory:repo`, `factory:issue` and `factory:job` meta must
+      equal this owner's. Missing or different → do not publish; **flag** "design artifact <slug>
+      is bound to something else" (`F ux-design-artifact … --rebind "<why>"` only on the user's word).
+      Deleted or unreadable → create a new one and rebind with that reason.
+   4. *Publish.* Call the artifacts `guide` (topic `pages`) once per session first. New →
+      `publish_files` with `{as: index.html, path: <abs path of the file>}`, title
+      `[<owner/name>#<N>] <job title> — UX design` (UX design system: `[<owner/name>] UX design system`),
+      icon `layout`, label `ux design round <D>`. Existing → `publish_files` with `slug`,
+      `base_version` = the live version, `shared_live` = its `read` mode when that is `users`, `org`
+      or `public`, label `ux design round <D>`; omit title. A conflict → re-read and retry once.
+   5. *Record.* `F ux-design-artifact <owner> --slug <slug> --url <url> --version <new version>`
+      (refused = the slug belongs to another owner: **flag**, never force). First publish → tell
+      the user once: the artifact is private to them; share it from its page with the reviewers.
+   6. *No artifact tools* (an unattended run, or the server is down) → **fallback**: push the file
+      to the orphan `factory-evidence` branch at `<owner>/design-<D>/` (as for UX evidence), link
+      `https://github.com/<repo>/blob/<commit-sha>/<owner>/design-<D>/ux-design.html` (GitHub shows it
+      as source; reviewers download it), and use `slug=none` in the issue marker. The next round
+      with artifact tools creates the artifact.
+
+   **Build.** `F transition <id> build` (refused for a UI job without an approved design that
+   still matches spec.md and ux-design.md — go back to **UX design**). Spawn `builder` named `builder-<id>`: `Job <id>. Branch factory/<id>, worktree .worktrees/<id>, Base branch <base>, issue #<N>. Read factory/jobs/<id>/spec.md, build it in the worktree, push, open the PR against <base>, write factory/jobs/<id>/build.md.`
    Record the PR number (`F set <id> pr=<n>`). Builder reports a push/PR failure → flag.
    - Reply `SPEC-GAP: n` (build.md starts with `## SPEC GAP`): the spec is wrong or silent on
      something material and the builder stopped instead of guessing. `F transition <id> spec`,
      grill the user on exactly those points (append to decisions.md; ADR via a docs PR if
      warranted), re-run the spec-writer, update the spec comment, `F transition <id> build`, then
      `SendMessage` `builder-<id>`: `Spec updated for your SPEC GAP: re-read spec.md and continue.`
-     A second SPEC-GAP on the same point → flag.
+     A second SPEC-GAP on the same point → flag. A changed spec.md invalidates an approved
+     design: `F transition <id> build` refuses, so go to **UX design** (`F transition <id> ux-design`).
+   - Reply `UX-DESIGN-GAP: n` (build.md starts with `## UX DESIGN GAP`): the approved design can't be
+     built as written. `F transition <id> ux-design`, write the gap to
+     `factory/jobs/<id>/ux-design/feedback-<uxDesignRound-1>.md`, run **UX design** (resume
+     `ux-designer-<id>`: `The builder hit a UX DESIGN GAP: factory/jobs/<id>/build.md. Re-design.`), then
+     **UX design review**. After approval, `F transition <id> build` and `SendMessage` `builder-<id>`:
+     `Design updated for your UX DESIGN GAP: re-read ux-design.md and continue.` A second UX-DESIGN-GAP on the
+     same point → flag.
 
    **Review round N** (start N=1).
    1. *Pin.* `SHA=$(git -C .worktrees/<id> rev-parse HEAD)`; it must equal the PR's `headRefOid`
@@ -429,7 +542,11 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       file matches ui_globs/ui_global)`, `F round-set <id> uxTest=SKIPPED`, go to **Approve**.
       (`F diff-match --key ui_globs --key ui_global --base <base> --head factory/<id>` runs that
       diff: exit 10 = UI files changed. Record `F set <id> uiImpact=true|false`.)
-   2. *Queue.* `F transition <id> ux-queue`, `F round-set <id> uxTest=queued`. **Only one UX test
+   2. *Queue.* `F transition <id> ux-queue`, `F round-set <id> uxTest=queued`. Refused because the
+      job has no approved design (spec said `UI: no`, but the diff changes UI) → **flag** "UI
+      changed without an approved design" with both ways on: `/factory rework <id> "needs a
+      design"` (you then `F set <id> uxDesignNeed=yes` before `F rework`, which sends it to design)
+      or `/factory ux-design-waive <id> "<reason>"`. **Only one UX test
       runs at a time** (one app on the dev port): a queued job starts only when it is the oldest
       `ux-queue` job (`uxQueuedAt`) and you acquire the lock — `F lock ux acquire --owner "<id>
       round-N"`. Exit 5 (`STALE`, 45 min without activity — a crashed run): `lsof -ti
@@ -556,13 +673,16 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
      otherwise **flag**. GitHub refuses the merge → **flag**.
    - Merged: `F transition <id> merged`; `git worktree remove .worktrees/<id>`; ensure the issue is closed
      (`gh issue close <N> --comment "merged in #<pr>"` if GitHub didn't auto-close it); `git -C <main> pull
-     --ff-only`; tick the ticket in the epic's task list (`gh issue edit <epic> --body-file …`). If `stack: undecided` was resolved by this job, re-run setup. If the job has an epic and
+     --ff-only`; tick the ticket in the epic's task list (`gh issue edit <epic> --body-file …`). If `stack: undecided` was resolved by this job, re-run setup.
+     A `uxDesignSystem` job merged → set `ux_design_system: docs/ux-design-system.md` (plus its token
+     file) in `factory/profile.md`; UI jobs waiting on it become ready. If the job has an epic and
      `F epic <epic>` says `"done": true` → **Epic check**.
 
 4. Loop back to step 1 whenever any job changed state (a merge can ready new dependents).
 5. Finish: `F metrics`, `F lock run release`, then report a table: id · issue · PR · stage ·
    note (`F show`). Name every flagged PR with its reason, what is still waiting on whom, any
-   halt, and one line of metrics (merged, avg rounds, escalation rate, flaky count).
+   halt, every design waiting in `ux-design-review` (with its issue link), and one line of metrics
+   (merged, avg rounds, escalation rate, flaky count, avg design wait).
 
 ### Epic check (after an epic's last ticket merges)
 
@@ -593,6 +713,34 @@ checks green, head unchanged; a human approval overrides the approver's ESCALATE
 missing CI — not a failing CI: a CI fix sent to the builder is new code, so it needs review and
 approval again). Then run `run` to release dependents.
 
+### `ux-design-approve <job-id>`
+
+Take the run lock. Job must be `ux-design-review`. Check the user has seen the current design (the
+issue comment and the artifact version for round `uxDesignRound`); if the artifact has open
+comments, list them and ask whether to approve anyway or `ux-design-rework`. `F ux-design-approve <id>`
+(records the artifact version approved); label: remove
+`ux-design-review`, add `ux-design-approved`; one issue comment `<!-- factory:ux-design-approved -->`
+(`Design round D approved by the user`). Then `run` (the job's next step is **Build**).
+
+### `ux-design-rework <job-id> <notes>`
+
+Take the run lock. Job must be `ux-design-review`; D = its `uxDesignRound` (the round the user just
+reviewed). Write the notes to `factory/jobs/<id>/ux-design/feedback-<D>.md`, and append the
+comments reviewers left on the job's design artifact since round D was published (artifacts
+`read_comments` on `uxDesignArtifact.slug` only — never another artifact; quote each with its
+author). Post the notes on the issue
+(`<!-- factory:ux-design-feedback round-D -->`), remove `ux-design-review`. `F transition <id> ux-design`
+(starts round D+1), `SendMessage` `ux-designer-<id>` (or spawn it with the **UX design** prompt):
+`Feedback on UX design round <D>: factory/jobs/<id>/ux-design/feedback-<D>.md. Re-design as round <D+1>.`
+Then **UX design review** again.
+
+### `ux-design-waive <job-id> <reason>`
+
+Only on the user's explicit command — never on your own. Take the run lock.
+`F ux-design-waive <id> --reason "<reason>"`, post the reason on the issue
+(`<!-- factory:ux-design-waived -->`), remove `ux-design-review`. Then continue the job: from
+`spec`/`ux-design-review` → **Build**; from `needs-human` → `F rework <id>` and the rework flow.
+
 ### `unlock`
 
 `F lock run status` / `F lock ux status`, show the user, and on confirmation
@@ -602,7 +750,8 @@ approval again). Then run `run` to release dependents.
 
 1. Next round number N = last round + 1. `mkdir -p round-N`, write the note to
    `factory/jobs/<id>/round-N/human-note.md` (a blocker by definition). Remove `needs-human-review`.
-2. Take the run lock; `F rework <id>` (stage `build`, round budget reset). `SendMessage` `builder-<id>` (or re-spawn it):
+2. Take the run lock; `F rework <id>` (stage `build`, or `ux-design` when the job needs a design it
+   has no valid approval for — then run **UX design** first; round budget reset). `SendMessage` `builder-<id>` (or re-spawn it):
    `Human feedback is in factory/jobs/<id>/round-N/human-note.md. Address it, re-run tests, commit, push, update build.md.`
 3. Continue with **Review round N** (`F round-start` numbers it N and picks full mode after a
    rework; the human note sits in the same round folder), with MAX_ROUNDS counted from this rework.
@@ -617,7 +766,20 @@ approval again). Then run `run` to release dependents.
 - At most one ux-tester at a time (the `factory/ux.lock` lock); every app it starts is stopped
   before the lock is released.
 - Builders work and commit only on `factory/<id>` and open PRs; **only you merge, only via `gh pr merge`.**
+- A UI job is built only from a design the user approved (`F ux-design-approve`), pinned to the
+  spec.md and ux-design.md it approved; changing either needs a new approval. Only the user's
+  `ux-design-waive` skips it. ux-design.md is the contract; ux-design.html only illustrates it.
+- One design at a time per screen, and one UX design system: overlapping designs wait (`F ready`).
+- Each ticket has exactly one design artifact and the repo one ux-design-system artifact, bound by
+  slug on the board, in the issue marker and in the page's `factory:*` meta. Never publish to,
+  read comments from, or link an artifact whose binding you have not checked.
 - Independent tickets run in parallel; never serialise work that has no blocker.
 - Keep GitHub current: labels follow the stage, the PR/issue links are on the board, one comment
-  per event (spec posted, round verdicts, CI failure, decision, PR flagged, merged) — not per step.
+  per event (spec posted, design posted / approved / feedback, round verdicts, CI failure,
+  decision, PR flagged, merged) — not per step. Design labels: `needs-ux-design` (set at
+  planning, read once), `ux-design-review` (waiting on the user), `ux-design-approved`.
 - Keep chatter minimal: one line to the user per stage transition, except during grilling.
+- Text you write for a human (epic and ticket bodies, round-comment summary, ci.md, flag comment,
+  OPEN QUESTIONS you ask the user) follows `${CLAUDE_SKILL_DIR}/library/plain-writing/SKILL.md`.
+  Lines you quote from an agent (`[blocker]` lines, verdict summaries) stay word for word.
+  decisions.md keeps its current form: it is the binding input of the planner and spec-writer.

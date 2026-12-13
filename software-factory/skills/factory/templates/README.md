@@ -6,8 +6,13 @@ Plugin: `/plugin install software-factory@engineering-skills` (self-contained; t
 ```
 grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket issues (native blocked-by)
                                                    │ independent tickets run in parallel
-   ticket ─► spec-writer ─► builder ─► PR ─► [security · ux · code · adversary] ─► ux-tester* ─► approver
-              (opus)         (opus)           (opus  sonnet sonnet  opus)         (sonnet)     (opus)
+   ticket ─► spec-writer ─► ux-designer† ─► YOU approve design† ─► builder ─► PR
+              (opus)         (opus)                                    (opus)
+          ─► [security · ux · code · adversary] ─► ux-tester* ─► approver
+              (opus  sonnet sonnet  opus)         (sonnet)     (opus)
+   † UI jobs only: ux-design.md (contract) + ux-design.html mockup + screenshots on the issue;
+     /factory ux-design-approve | ux-design-rework; one design per screen at a time; no design
+     system yet → a ux-design-system ticket goes first
    * UI-impacting jobs only, one at a time: runs the app (base + branch), before/after evidence on the PR
                                                    │
      APPROVE + green CI ─► gh pr merge (squash, pinned to the approved commit)
@@ -24,7 +29,7 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
 | `run.lock/` | present while a factory run is in progress (one scheduler per repo) |
 | `backlog.md` | local mirror of ready tickets for `/factory run` |
 | `plans/<slug>/` | `decisions.md` (grilling output) and `plan.md` (planner ticket breakdown) |
-| `jobs/<id>/` | `spec.md`, `build.md`, `round-N/tests.txt`, `round-N/review-*.md`, `round-N/ux-test.md` + `evidence/`, `round-N/ci.md`, `decision.md` |
+| `jobs/<id>/` | `spec.md`, `ux-design.md` + `ux-design.html` + `ux-design/` (UI jobs), `build.md`, `round-N/tests.txt`, `round-N/review-*.md`, `round-N/ux-test.md` + `evidence/`, `round-N/ci.md`, `decision.md` |
 | `ux.lock/` | present while a UX test runs (single instance) |
 | `.ux-tools/` | Playwright + Chromium for the ux-tester (installed by setup) |
 | `dashboard.html` | visual board (refreshed from the plugin on every setup) |
@@ -35,6 +40,7 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
 | (orchestrator) | grilling, grill-with-docs |
 | planner | to-tickets, domain-modeling |
 | spec-writer | wayfinder, to-spec, domain-modeling |
+| ux-designer | the repo's UX design system; prototype/UI.md lens — writes ux-design.md + static mockup, never code |
 | builder | implement, tdd, codebase-design, diagnosing-bugs |
 | reviewer-security | code-review (diff process) + security checklist |
 | reviewer-ux | prototype/UI.md lens + experience & visual checklist |

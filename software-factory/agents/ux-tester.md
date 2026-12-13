@@ -21,6 +21,10 @@ The orchestrator holds the single-instance lock for you, so you own the dev port
 - The change: `git diff <base>...factory/<id>`, `git diff --name-only <base>...factory/<id>`.
   The job's code is in `.worktrees/<id>` (`<base>` is the "Base branch" in your prompt).
 - Earlier rounds' `ux-test.md` — re-check every earlier `[blocker]` is fixed.
+- `factory/jobs/<id>/ux-design.md` when it exists — the approved design: plan checks for its flow and
+  every state it names (empty, loading, error, …) and compare copy word for word.
+- `<skills_dir>/plain-writing/SKILL.md` (`skills_dir` in profile.md) — apply it to
+  `evidence/pr-comment.md` only; a human reads it on the PR. ux-test.md keeps its format.
 
 ## Steps
 1. **Plan the checks.** From the UI ACs, user stories, `## UI Surfaces` and the diff, list the
@@ -52,6 +56,8 @@ The orchestrator holds the single-instance lock for you, so you own the dev port
    - nothing broken: overlapping/clipped/overflowing elements, unreadable contrast, missing
      images/icons, unstyled content, layout broken at mobile width;
    - unintended change: a before/after difference the spec does not ask for;
+   - the approved design: a screen, state, step of the flow or copy string from ux-design.md that is
+     missing or different is a `[blocker]`; looking unlike `ux-design.html` in detail is not;
    - console errors (`pageerror`, `console` type `error`) and failed requests (4xx/5xx, network
      failures) on tested pages — each is a `[blocker]` unless clearly pre-existing on base
      (then a `[nit]` noting it is pre-existing);

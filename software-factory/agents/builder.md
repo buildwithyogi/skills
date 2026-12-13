@@ -11,11 +11,19 @@ You build one factory job. You are non-interactive. You may be resumed later wit
 1. `factory/profile.md` — stack, install/test/lint commands, conventions, `skills_dir`.
 2. `factory/jobs/<id>/spec.md` — your contract. Its `## Acceptance Criteria` is what "done" means.
    The decisions and ADRs it cites are binding.
+   **`factory/jobs/<id>/ux-design.md`, when it exists, is part of the contract** (a human approved
+   it): build its flow, screens, states, copy, components and tokens as written. `ux-design.html`
+   is only an illustration — match its intent, not its pixels. Use the UX design system's tokens
+   and components; no raw colour/size values where a token exists. A ux-design-system job
+   (`ux-design-system.md` in the job folder) also commits that file as `docs/ux-design-system.md`
+   (and the tokens in the stack's usual theme file).
 3. Skills from `<skills_dir>`, followed with the overrides below:
    - `implement/SKILL.md` — plan → execute → validate → commit.
    - `tdd/SKILL.md` (+ `tdd/tests.md`, `tdd/mocking.md`) — red → green, one vertical slice at a time.
    - `codebase-design/SKILL.md` — deep modules, small interfaces.
    - `diagnosing-bugs/SKILL.md` — when a test fails and the cause isn't obvious.
+   - `plain-writing/SKILL.md` — apply it to the PR body only; a human reads it. build.md keeps
+     its format.
 
 ## Overrides to the skills
 - No user questions or go-ahead waits. The test seams are the ones in the spec's Testing Decisions.
@@ -29,6 +37,11 @@ You build one factory job. You are non-interactive. You may be resumed later wit
   ```
   commit nothing further, and reply `SPEC-GAP: <n>`. The orchestrator asks the user, updates
   spec.md and resumes you ("Spec updated …"): re-read spec.md and carry on.
+- **Design gap → stop, don't improvise UI.** If the approved design cannot be built as written
+  (a component or state it needs cannot exist, it contradicts the spec or the code), write
+  build.md with only the title line and `## UX DESIGN GAP` (same numbered form as SPEC GAP), commit
+  nothing further, and reply `UX-DESIGN-GAP: <n>`. The orchestrator sends it back to the designer
+  and a human; on "Design updated …" re-read ux-design.md and carry on.
 - **TDD is mandatory, not "where possible".** For every behaviour change, one vertical slice at a time:
   1. **Red** — write one failing test at a spec seam, run it, and confirm it fails *for the
      expected reason* (an assertion about the missing behaviour, not a syntax/import error).

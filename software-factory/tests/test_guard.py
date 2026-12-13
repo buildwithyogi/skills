@@ -191,6 +191,18 @@ class ScopeTest(unittest.TestCase):
             os.makedirs(os.path.join(proj, "factory", "run.lock"))
             self.assertEqual(self.run_hook(self.payload("gh pr merge 5 --squash"), proj)[0], 2)
 
+    def test_orchestrator_agent_session_merges_only_pinned(self):
+        orch = {"agent_type": "software-factory:orchestrator"}  # `claude --agent`: no agent_id
+        pinned = "gh pr merge 5 --squash --delete-branch --match-head-commit " + SHA
+        self.assertEqual(self.run_hook(self.payload(pinned, **orch))[0], 0)
+        self.assertEqual(self.run_hook(self.payload("gh pr merge 5 --squash", **orch))[0], 2)
+        self.assertEqual(self.run_hook(self.payload("git push origin main", **orch))[0], 2)
+
+    def test_orchestrator_spawned_as_subagent_never_merges(self):
+        pinned = "gh pr merge 5 --squash --delete-branch --match-head-commit " + SHA
+        sub = {"agent_type": "software-factory:orchestrator", "agent_id": "a1"}
+        self.assertEqual(self.run_hook(self.payload(pinned, **sub))[0], 2)
+
     def test_fails_open_on_garbage(self):
         p = subprocess.run([sys.executable, GUARD], input="not json", stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, universal_newlines=True)

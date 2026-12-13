@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """PreToolUse(Bash) guard: enforces the factory's hard rules instead of trusting prose.
 
-In scope only for (a) this plugin's own agents (`agent_type` = software-factory:<name>) and
-(b) any session in a project while a factory run holds `factory/run.lock`. Everything else
+In scope only for (a) this plugin's own agents (`agent_type` = software-factory:<name>),
+(b) a session run as the orchestrator agent (`claude --agent software-factory:orchestrator`),
+and (c) any session in a project while a factory run holds `factory/run.lock`.
+
+(b) covers that session's own Bash calls only. Agents it starts from outside this plugin
+(e.g. general-purpose) are in scope only through (c), while a run holds the lock.
+Session vs subagent is told by `agent_id`: absent for the `--agent` session, set for every
+spawned agent (verified on Claude Code 2.1.337). A build that omits it for subagents would
+let a spawned orchestrator issue pinned merges. Everything else
 passes untouched, so the plugin never interferes with ordinary work.
 
 Blocks (exit 2, reason on stderr):
@@ -291,10 +298,14 @@ def check(command, is_agent, cwd=None):
 
 def in_scope(data):
     agent = str(data.get("agent_type") or "")
-    is_agent = agent.startswith(PLUGIN + ":")
+    # The orchestrator agent run as the session (`claude --agent`, no agent_id) is the one
+    # that merges: always in scope, held to the orchestrator's rules. Spawned as a subagent
+    # it is just another agent.
+    orchestrator = agent == PLUGIN + ":orchestrator" and not data.get("agent_id")
+    is_agent = agent.startswith(PLUGIN + ":") and not orchestrator
     roots = [os.environ.get("CLAUDE_PROJECT_DIR"), data.get("cwd")]
     run_active = any(r and os.path.isdir(os.path.join(r, "factory", "run.lock")) for r in roots)
-    return is_agent, (is_agent or run_active)
+    return is_agent, (is_agent or orchestrator or run_active)
 
 
 def main():

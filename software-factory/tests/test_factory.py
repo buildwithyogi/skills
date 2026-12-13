@@ -118,6 +118,7 @@ class TransitionTest(Base):
         self.to_review()
         self.pass_all()
         self.assertEqual(self.run_cli("transition", "42-rate-limit", "approve")[0], 2)
+        self.ok("ux-design-waive", "42-rate-limit", "--reason", "test")
         self.ok("transition", "42-rate-limit", "ux-queue")
         self.assertTrue(self.job("42-rate-limit")["uxQueuedAt"])
 
@@ -287,6 +288,211 @@ class MergeGateTest(Base):
         self.ok("round-start", "42-rate-limit", "--sha", SHA2, "--mode", "full")
         j = self.job("42-rate-limit")
         self.assertEqual((j["stage"], j["decision"], j["approvedSha"]), ("review", None, ""))
+
+
+class DesignTest(Base):
+    J = "42-settings"
+
+    def write(self, name, text, jid=None):
+        folder = os.path.join(self.d, "jobs", jid or self.J)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, name), "w") as f:
+            f.write(text)
+
+    def to_design(self, jid=None, screens="/settings"):
+        jid = jid or self.J
+        self.add(jid)
+        self.ok("transition", jid, "spec")
+        self.write("spec.md", "# Spec\nUI: yes\n", jid)
+        self.ok("set", jid, "uxDesignNeed=yes", "screens=" + screens)
+        self.ok("transition", jid, "ux-design")
+
+    def to_design_review(self, jid=None, **kw):
+        jid = jid or self.J
+        self.to_design(jid, **kw)
+        self.write("ux-design.md", "UX-DESIGN: READY\n# Design\n", jid)
+        self.ok("transition", jid, "ux-design-review")
+
+    def refused(self, *args):
+        code, _, err = self.run_cli(*args)
+        self.assertEqual(code, 2, "%s was not refused" % (args,))
+        return err
+
+    def test_ui_job_needs_approved_design_before_build(self):
+        self.add(self.J)
+        self.ok("transition", self.J, "spec")
+        self.write("spec.md", "# Spec\nUI: yes\n")
+        self.ok("set", self.J, "uxDesignNeed=yes")
+        self.assertIn("approved UX design", self.refused("transition", self.J, "build"))
+        self.ok("transition", self.J, "ux-design")
+        self.assertIn("ux-design.md", self.refused("transition", self.J, "ux-design-review"))
+        self.write("ux-design.md", "UX-DESIGN: OPEN QUESTIONS\n1. ?\n")
+        self.refused("transition", self.J, "ux-design-review")
+        self.write("ux-design.md", "UX-DESIGN: READY\n# Design\n")
+        self.ok("transition", self.J, "ux-design-review")
+        self.refused("transition", self.J, "build")
+        self.ok("ux-design-approve", self.J)
+        self.ok("transition", self.J, "build")
+        self.assertEqual(self.job(self.J)["uxDesignApproval"]["round"], 1)
+
+    def test_design_approve_only_in_design_review(self):
+        self.to_design()
+        self.refused("ux-design-approve", self.J)
+
+    def test_spec_change_invalidates_approval(self):
+        self.to_design_review()
+        self.ok("ux-design-approve", self.J)
+        self.ok("transition", self.J, "build")
+        self.ok("transition", self.J, "spec", "--note", "SPEC GAP")
+        self.write("spec.md", "# Spec\nUI: yes\nchanged\n")
+        self.assertIn("spec.md changed", self.refused("transition", self.J, "build"))
+        self.ok("transition", self.J, "ux-design")
+        self.assertIsNone(self.job(self.J)["uxDesignApproval"])
+        self.assertEqual(self.job(self.J)["uxDesignRound"], 2)
+
+    def test_design_edit_after_approval_refused(self):
+        self.to_design_review()
+        self.ok("ux-design-approve", self.J)
+        self.write("ux-design.md", "UX-DESIGN: READY\n# Design v2\n")
+        self.assertIn("ux-design.md changed", self.refused("transition", self.J, "build"))
+
+    def test_design_gap_and_rework_return_to_design(self):
+        self.to_design_review()
+        self.ok("ux-design-approve", self.J)
+        self.ok("transition", self.J, "build")
+        self.ok("transition", self.J, "ux-design", "--note", "UX DESIGN GAP")
+        self.assertIsNone(self.job(self.J)["uxDesignApproval"])
+        self.ok("transition", self.J, "needs-human", "--note", "stuck")
+        self.ok("rework", self.J)
+        self.assertEqual(self.job(self.J)["stage"], "ux-design")
+
+    def test_design_need_only_tightens(self):
+        self.add(self.J)
+        self.ok("set", self.J, "uxDesignNeed=no")
+        self.ok("set", self.J, "uxDesignNeed=yes")
+        self.assertEqual(self.run_cli("set", self.J, "uxDesignNeed=no")[0], 1)
+        self.assertEqual(self.run_cli("set", self.J, "uxDesignNeed=waived")[0], 1)
+        self.assertEqual(self.run_cli("ux-design-waive", self.J)[0], 2)  # needs --reason
+        self.ok("ux-design-waive", self.J, "--reason", "copy-only change")
+        self.ok("transition", self.J, "spec")
+        self.ok("transition", self.J, "build")
+
+    def test_ui_change_without_design_cannot_reach_ux_test(self):
+        for need in ("", "no"):
+            jid = "4%d-x" % len(need)
+            self.add(jid)
+            if need:
+                self.ok("set", jid, "uxDesignNeed=" + need)
+            self.to_review(jid)
+            self.pass_all(jid)
+            self.assertIn("approved UX design", self.refused("transition", jid, "ux-queue"))
+
+    def test_design_review_waits_without_holding_a_slot(self):
+        self.to_design_review()
+        self.add("43-other")
+        self.assertNotIn(self.J, self.ok("stuck", "--minutes", 0))
+        r = json.loads(self.ok("ready", "--max-parallel", 1).strip())
+        self.assertEqual(r["action"], "start")
+
+    def test_overlapping_screens_design_one_at_a_time(self):
+        self.to_design_review(screens="/settings, /settings/billing")
+        self.add("43-billing")
+        self.ok("set", "43-billing", "screens=/Settings/Billing/")
+        self.add("44-home")
+        self.ok("set", "44-home", "screens=/home")
+        r = dict((x["id"], x) for x in map(json.loads, self.ok("ready").splitlines()))
+        self.assertEqual(r["43-billing"]["action"], "wait")
+        self.assertIn(self.J, r["43-billing"]["reason"])
+        self.assertEqual(r["44-home"]["action"], "start")
+        self.ok("transition", "43-billing", "spec")  # promoted anyway (e.g. screens learnt late)
+        self.ok("set", "43-billing", "uxDesignNeed=yes")
+        self.assertIn(self.J, self.refused("transition", "43-billing", "ux-design"))
+        self.ok("transition", "43-billing", "blocked", "--note", "design waits on " + self.J)
+        self.ok("ux-design-approve", self.J)
+        r = dict((x["id"], x) for x in map(json.loads, self.ok("ready").splitlines()))
+        self.assertEqual(r["43-billing"]["action"], "start")
+        peers = self.ok("ux-design-peers", "43-billing")
+        self.assertIn(self.J, peers)
+        self.assertIn("approved", peers)
+
+    def test_waived_job_does_not_wait_for_design_peers(self):
+        self.to_design_review()
+        self.add("43-copy")
+        self.ok("set", "43-copy", "screens=/settings")
+        self.ok("ux-design-waive", "43-copy", "--reason", "copy only")
+        r = dict((x["id"], x) for x in map(json.loads, self.ok("ready").splitlines()))
+        self.assertEqual(r["43-copy"]["action"], "start")
+
+    def test_design_system_job_gates_other_ui_jobs(self):
+        self.add("41-design-system")
+        self.ok("set", "41-design-system", "uxDesignSystem=true", "uxDesignNeed=yes")
+        self.add("43-ui")
+        self.ok("set", "43-ui", "screens=/x")
+        self.add("44-api")
+        r = dict((x["id"], x) for x in map(json.loads, self.ok("ready").splitlines()))
+        self.assertEqual(r["41-design-system"]["action"], "start")
+        self.assertEqual(r["43-ui"]["action"], "wait")
+        self.assertIn("UX design system", r["43-ui"]["reason"])
+        self.assertEqual(r["44-api"]["action"], "start")
+        self.ok("transition", "41-design-system", "merged", "--external")
+        r = dict((x["id"], x) for x in map(json.loads, self.ok("ready").splitlines()))
+        self.assertEqual(r["43-ui"]["action"], "start")
+
+    SLUG = "0f8c2a5e-1b2c-4d3e-8f90-123456789abc"
+
+    def test_design_artifact_bound_once(self):
+        self.to_design_review()
+        url = "https://claude.ai/artifact/" + self.SLUG
+        self.ok("ux-design-artifact", self.J, "--slug", self.SLUG, "--url", url, "--version", "v1")
+        self.assertEqual(self.job(self.J)["uxDesignArtifact"]["slug"], self.SLUG)
+        self.ok("ux-design-artifact", self.J, "--slug", self.SLUG, "--url", url, "--version", "v2")
+        self.assertEqual(self.job(self.J)["uxDesignArtifact"]["version"], "v2")
+        other = "1" + self.SLUG[1:]
+        self.assertIn("bound", self.refused("ux-design-artifact", self.J, "--slug", other,
+                                            "--url", url, "--version", "v3"))
+        self.assertEqual(self.run_cli("ux-design-artifact", self.J, "--slug", "not-a-uuid",
+                                      "--url", url, "--version", "v3")[0], 1)
+        self.ok("ux-design-artifact", self.J, "--slug", other, "--url", url, "--version", "v1",
+                "--rebind", "old artifact deleted")
+
+    def test_one_artifact_never_bound_to_two_jobs(self):
+        url = "https://claude.ai/artifact/" + self.SLUG
+        self.add("41-a")
+        self.add("43-b")
+        self.ok("ux-design-artifact", "41-a", "--slug", self.SLUG, "--url", url, "--version", "v1")
+        self.assertIn("41-a", self.refused("ux-design-artifact", "43-b", "--slug", self.SLUG,
+                                           "--url", url, "--version", "v1"))
+
+    def test_design_system_artifact_is_repo_level(self):
+        url = "https://claude.ai/artifact/" + self.SLUG
+        self.ok("ux-design-artifact", "ux-design-system", "--slug", self.SLUG, "--url", url,
+                "--version", "v1")
+        with open(os.path.join(self.d, "board.json")) as f:
+            self.assertEqual(json.load(f)["uxDesignSystemArtifact"]["slug"], self.SLUG)
+        self.add(self.J)
+        self.assertIn("ux-design-system", self.refused(
+            "ux-design-artifact", self.J, "--slug", self.SLUG, "--url", url, "--version", "v1"))
+
+    def test_approval_records_artifact_version(self):
+        self.to_design_review()
+        url = "https://claude.ai/artifact/" + self.SLUG
+        self.ok("ux-design-artifact", self.J, "--slug", self.SLUG, "--url", url, "--version", "v7")
+        self.ok("ux-design-approve", self.J)
+        self.assertEqual(self.job(self.J)["uxDesignApproval"]["artifactVersion"], "v7")
+
+    def test_design_verdict_kind(self):
+        self.write("ux-design.md", "UX-DESIGN: CONFLICT\nwith 41-x\n")
+        path = os.path.join(self.d, "jobs", self.J, "ux-design.md")
+        self.assertEqual(self.ok("verdict", path, "--kind", "ux-design").strip(), "CONFLICT")
+
+    def test_metrics_report_design_wait(self):
+        self.to_design_review()
+        self.ok("ux-design-approve", self.J)
+        self.ok("transition", self.J, "build")
+        out = self.ok("metrics")
+        self.assertEqual(json.loads(out.splitlines()[0])["avgUxDesignWaitMin"], 0)
+        with open(os.path.join(self.d, "metrics.json")) as f:
+            self.assertIn("uxDesignWaitMin", json.load(f)["jobs"][0])
 
 
 class ReadyTest(Base):

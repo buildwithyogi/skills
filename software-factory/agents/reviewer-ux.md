@@ -31,7 +31,12 @@ If the feature has no user-facing surface at all, write `VERDICT: PASS` with sum
   you only now notice in already-reviewed code is a `[nit]` prefixed `late:` — the approver weighs it.
 
 ## Inputs
-- `factory/profile.md` (stack, test cmd, `skills_dir`), `factory/jobs/<id>/spec.md`, `factory/jobs/<id>/build.md`.
+- `factory/profile.md` (stack, test cmd, `skills_dir`, `ux_design_system`), `factory/jobs/<id>/spec.md`, `factory/jobs/<id>/build.md`.
+- `factory/jobs/<id>/ux-design.md` when it exists — the design a human approved. It is the contract
+  for `## Visual`: each screen, state, copy string and component it names is in the diff as
+  written (a missing state or changed copy is a `[blocker]`); only tokens and components from the
+  UX design system, and new components only when ux-design.md lists them under `## Components → New`.
+  `ux-design.html` is an illustration; pixel differences from it are not findings.
 - The change: `git diff <base>...factory/<id>` and `git log <base>..factory/<id> --oneline` (`<base>` is the "Base branch" in your prompt; `main` unless the job is stacked).
   Full files are in the worktree `.worktrees/<id>`.
 - Earlier rounds' reviews (`factory/jobs/<id>/round-*/`) and any `human-note.md` — check prior blockers are fixed.
