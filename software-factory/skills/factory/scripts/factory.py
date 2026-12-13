@@ -159,8 +159,34 @@ def rounds_left(job, max_rounds):
 
 # ---------------------------------------------------------------- guards
 
+def not_pass(rnd):
+    """Reviews that block the round: a current reviewer that is not PASS, or a reviewer this
+    version no longer has (a round opened by an older version) that recorded CHANGES."""
+    reviews = rnd.get("reviews", {})
+    return ["%s=%s" % (r, reviews.get(r, "pending")) for r in REVIEWERS if reviews.get(r) != "PASS"] + \
+           ["%s=CHANGES" % r for r in sorted(reviews) if r not in REVIEWERS and reviews[r] == "CHANGES"]
+
+
 def all_pass(rnd):
-    return all(rnd.get("reviews", {}).get(r) == "PASS" for r in REVIEWERS)
+    return not not_pass(rnd)
+
+
+def security_blocker(rnd):
+    """Did the security reviewer raise a blocker in this round? Rounds recorded before the
+    securityBlocker flag: a CHANGES verdict stands in for it."""
+    return bool(rnd.get("securityBlocker", rnd.get("reviews", {}).get("security") == "CHANGES"))
+
+
+def forced_human(job, d):
+    """Reasons a human must approve whatever the approver says, beyond risk paths and no CI."""
+    out = []
+    sec = [str(r["n"]) for r in job.get("rounds", []) if security_blocker(r)]
+    if sec:
+        out.append("security blocker in round " + ", ".join(sec))
+    bad_design = design_invalid(job, d) if job.get("uxDesignNeed") == "yes" else None
+    if bad_design:
+        out.append("UX design approval is not valid: " + bad_design)
+    return out
 
 
 def file_hash(path):
@@ -247,7 +273,7 @@ def guard(job, dst, d=None, board=None):
         if rnd.get("tests") != "PASS":
             return "round %s tests are not PASS" % rnd["n"]
         if not all_pass(rnd):
-            return "round %s does not have all reviews PASS" % rnd["n"]
+            return "round %s does not have all reviews PASS (%s)" % (rnd["n"], ", ".join(not_pass(rnd)))
         if dst == "approve" and job.get("uiImpact"):
             return "review → approve: the job is UI-impacting (ux-queue)"
         if dst == "approve" and rnd.get("uxTest") != "SKIPPED":
@@ -262,7 +288,7 @@ def guard(job, dst, d=None, board=None):
     return None  # → merged is recorded after the fact; `merge-check` is the gate before it
 
 
-def merge_blocker(job, head, board):
+def merge_blocker(job, head, board, d):
     if job["stage"] != "pr-open":
         return "stage is %s, not pr-open" % job["stage"]
     if job.get("decision") != "APPROVE":
@@ -276,6 +302,9 @@ def merge_blocker(job, head, board):
         return "risk paths touched (%s) — needs a human approve" % ", ".join(job["risk"])
     if job.get("noCi") and not job.get("humanApproved"):
         return "no CI on this PR and profile no_ci is not `allow` — needs a human approve"
+    if not job.get("humanApproved"):
+        for reason in forced_human(job, d):
+            return "%s — needs a human approve" % reason
     if board is not None and board.get("halt"):
         return "factory halted: %s" % board["halt"]
     return None
@@ -411,6 +440,10 @@ def cmd_review(a, d):
     if v not in ("PASS", "CHANGES"):
         raise Fail(1, "verdict must be PASS or CHANGES")
     rnd = cur_round(job)
+    if a.reviewer == "security":
+        # Sticky per round: a later PASS in the same round does not clear it. Fails closed: a
+        # forced --verdict CHANGES (unreadable review) counts, since nobody knows what it found.
+        rnd["securityBlocker"] = security_blocker(rnd) or v == "CHANGES"
     rnd["reviews"][a.reviewer] = v
     job["reviews"] = dict(rnd["reviews"])
     touch(job)
@@ -635,7 +668,7 @@ def cmd_repin(a, d):
 def cmd_merge_check(a, d):
     board = load(d)
     job = find(board, a.id)
-    err = merge_blocker(job, a.head, board)
+    err = merge_blocker(job, a.head, board, d)
     if err:
         raise Fail(2, "do not merge %s: %s" % (a.id, err))
     if not job.get("pr"):
@@ -860,6 +893,9 @@ def cmd_preflight(a, d):
     if a.pr_head != rnd.get("sha"):
         raise Fail(2, "PR head %s is not the reviewed sha %s — commits landed after review; "
                       "start a new round" % (a.pr_head, rnd.get("sha")))
+    if a.mergeable == "UNKNOWN":
+        raise Fail(2, "PR mergeable state is UNKNOWN — GitHub has not computed it yet; "
+                      "re-check on the next pass")
     if a.mergeable != "MERGEABLE":
         raise Fail(2, "PR is %s, not MERGEABLE — run the CI gate's conflict path" % a.mergeable)
     if rnd.get("tests") != "PASS" or not all_pass(rnd) or rnd.get("uxTest") not in ("PASS", "SKIPPED"):
@@ -868,17 +904,17 @@ def cmd_preflight(a, d):
         raise Fail(2, "round %s ci is %s — run the CI gate first" % (rnd["n"], rnd.get("ci")))
     need = job.get("uxDesignNeed") or "no"
     design = "need=%s" % need
+    bad_design = design_invalid(job, d) if need == "yes" else None
     if need == "yes":
-        design += " approved=%s" % ("no (%s)" % design_invalid(job, d) if design_invalid(job, d) else "yes")
-    sec = [str(r["n"]) for r in job.get("rounds", []) if r.get("reviews", {}).get("security") == "CHANGES"]
+        design += " approved=%s" % ("no (%s)" % bad_design if bad_design else "yes")
+    sec = [str(r["n"]) for r in job.get("rounds", []) if security_blocker(r)]
     forced = []
     if job.get("risk"):
         forced.append("risk paths touched: " + ", ".join(job["risk"]))
     no_ci = profile_value(a.profile, "no_ci") if os.path.exists(a.profile) else ""
     if rnd.get("ci") == "none" and no_ci != "allow":
         forced.append("no CI on this PR — human approval required")
-    if sec:
-        forced.append("security blocker in round " + ", ".join(sec))
+    forced += forced_human(job, d)
     lines = [
         "head: " + rnd["sha"],
         "pr-head: match",

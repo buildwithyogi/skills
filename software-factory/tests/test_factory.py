@@ -133,6 +133,22 @@ class TransitionTest(Base):
             self.ok("review", "42-rate-limit", r, "--verdict", "PASS")
         self.ok("transition", "42-rate-limit", "approve")
 
+    def test_legacy_round_with_ux_changes_does_not_approve(self):
+        self.add()
+        self.to_review()
+        path = os.path.join(self.d, "board.json")
+        with open(path) as f:
+            board = json.load(f)
+        board["jobs"][0]["rounds"][-1]["reviews"]["ux"] = "CHANGES"  # recorded by 0.9.x
+        with open(path, "w") as f:
+            json.dump(board, f)
+        self.ok("round-set", "42-rate-limit", "tests=PASS", "uxTest=SKIPPED")
+        for r in factory.REVIEWERS:
+            self.ok("review", "42-rate-limit", r, "--verdict", "PASS")
+        code, _, err = self.run_cli("transition", "42-rate-limit", "approve")
+        self.assertEqual(code, 2)
+        self.assertIn("ux", err)
+
     def test_ui_job_cannot_skip_ux_test(self):
         self.add()
         self.to_review()
@@ -264,6 +280,41 @@ class MergeGateTest(Base):
         self.to_pr_open()
         self.ok("round-set", "42-rate-limit", "ci=none")
         self.assertEqual(self.run_cli("merge-check", "42-rate-limit", "--head", SHA1)[0], 2)
+
+    def test_security_blocker_round_needs_human(self):
+        self.add()
+        self.to_review()
+        self.ok("round-set", "42-rate-limit", "tests=PASS", "uxTest=SKIPPED", "ci=PASS")
+        review = os.path.join(self.d, "review-security.md")
+        with open(review, "w") as f:
+            f.write("VERDICT: CHANGES\nx\n- [blocker] a.py:1 — sqli\n")
+        self.ok("review", "42-rate-limit", "security", "--file", review)
+        for r in factory.REVIEWERS:
+            self.ok("review", "42-rate-limit", r, "--verdict", "PASS")
+        self.ok("transition", "42-rate-limit", "approve")
+        self.ok("decision", "42-rate-limit", "APPROVE", "--sha", SHA1)  # orchestrator skipped notes mode
+        self.ok("set", "42-rate-limit", "pr=57")
+        self.ok("transition", "42-rate-limit", "pr-open")
+        code, _, err = self.run_cli("merge-check", "42-rate-limit", "--head", SHA1)
+        self.assertEqual(code, 2)
+        self.assertIn("security blocker in round 1", err)
+        self.ok("decision", "42-rate-limit", "APPROVE", "--human", "--sha", SHA1)
+        self.ok("merge-check", "42-rate-limit", "--head", SHA1)
+
+    def test_invalid_design_approval_needs_human(self):
+        self.add()
+        self.to_pr_open()
+        path = os.path.join(self.d, "board.json")
+        with open(path) as f:
+            board = json.load(f)
+        board["jobs"][0]["uxDesignNeed"] = "yes"  # no valid uxDesignApproval on the job
+        with open(path, "w") as f:
+            json.dump(board, f)
+        code, _, err = self.run_cli("merge-check", "42-rate-limit", "--head", SHA1)
+        self.assertEqual(code, 2)
+        self.assertIn("UX design approval is not valid", err)
+        self.ok("decision", "42-rate-limit", "APPROVE", "--human", "--sha", SHA1)
+        self.ok("merge-check", "42-rate-limit", "--head", SHA1)
 
     def test_halt_blocks_merge_and_promotion(self):
         self.add()
@@ -551,6 +602,14 @@ class ApproverTest(Base):
         self.assertEqual(self.preflight(mergeable="CONFLICTING")[0], 2)
         self.assertFalse(os.path.exists(os.path.join(self.d, "jobs", self.JID, "preflight.txt")))
 
+    def test_preflight_unknown_mergeable_is_retry_not_conflict(self):
+        self.to_approve()
+        code, _, err = self.preflight(mergeable="UNKNOWN")
+        self.assertEqual(code, 2)
+        self.assertIn("not computed", err)
+        self.assertNotIn("conflict", err)
+        self.assertIn("conflict", self.preflight(mergeable="CONFLICTING")[2])
+
     def test_preflight_needs_approve_stage(self):
         self.add()
         self.to_review()
@@ -567,17 +626,94 @@ class ApproverTest(Base):
         self.add()
         self.to_review()
         self.ok("round-set", self.JID, "tests=PASS")
-        self.ok("review", self.JID, "security", "--verdict", "CHANGES")
-        self.ok("review", self.JID, "code", "--verdict", "PASS")
-        self.ok("review", self.JID, "adversary", "--verdict", "PASS")
+        self.ok("review", self.JID, "security", "--file", self.review_file("VERDICT: CHANGES\nx\n- [blocker] a.py:1 — sqli\n"))
+        self.second_round_to_approve()
+        out = self.preflight(head=SHA2)[1]
+        self.assertIn("security-blocker-rounds: 1", out.splitlines())
+        self.assertIn("forced-human: security blocker in round 1", out)
+        self.assertIn("mode: notes", out.splitlines())
+
+    def review_file(self, text, rnd=1):
+        folder = os.path.join(self.d, "jobs", self.JID, "round-%d" % rnd)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "review-security.md")
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def second_round_to_approve(self):
+        for r in ("code", "adversary"):
+            self.ok("review", self.JID, r, "--verdict", "PASS")
         self.ok("transition", self.JID, "build")
         self.ok("round-start", self.JID, "--sha", SHA2)
         self.pass_all()
         self.ok("round-set", self.JID, "uxTest=SKIPPED", "ci=PASS")
         self.ok("transition", self.JID, "approve")
+
+    def test_forced_changes_for_unreadable_review_fails_closed(self):
+        self.add()
+        self.to_review()
+        self.ok("round-set", self.JID, "tests=PASS")
+        self.ok("review", self.JID, "security", "--verdict", "CHANGES")  # nobody knows what it found
+        self.second_round_to_approve()
         out = self.preflight(head=SHA2)[1]
         self.assertIn("security-blocker-rounds: 1", out.splitlines())
-        self.assertIn("forced-human: security blocker in round 1", out)
+        self.assertIn("mode: notes", out.splitlines())
+
+    def test_legacy_round_blocker_survives_a_pass_recorded_after_upgrade(self):
+        self.add()
+        self.to_review()
+        self.ok("round-set", self.JID, "tests=PASS", "uxTest=SKIPPED", "ci=PASS")
+        self.ok("review", self.JID, "security", "--verdict", "CHANGES")
+        path = os.path.join(self.d, "board.json")
+        with open(path) as f:
+            board = json.load(f)
+        del board["jobs"][0]["rounds"][0]["securityBlocker"]  # round recorded before 0.11.1
+        with open(path, "w") as f:
+            json.dump(board, f)
+        for r in factory.REVIEWERS:
+            self.ok("review", self.JID, r, "--verdict", "PASS")
+        self.ok("transition", self.JID, "approve")
+        self.assertIn("security-blocker-rounds: 1", self.preflight()[1].splitlines())
+
+    def test_security_blocker_survives_a_pass_recorded_in_the_same_round(self):
+        self.add()
+        self.to_review()
+        self.ok("round-set", self.JID, "tests=PASS", "uxTest=SKIPPED", "ci=PASS")
+        self.ok("review", self.JID, "security", "--file", self.review_file("VERDICT: CHANGES\nx\n- [blocker] a.py:1 — sqli\n"))
+        self.ok("review", self.JID, "security", "--verdict", "PASS")
+        for r in ("code", "adversary"):
+            self.ok("review", self.JID, r, "--verdict", "PASS")
+        self.ok("transition", self.JID, "approve")
+        out = self.preflight()[1]
+        self.assertIn("security-blocker-rounds: 1", out.splitlines())
+        self.assertIn("mode: notes", out.splitlines())
+
+    def test_legacy_round_security_changes_counts_as_blocker(self):
+        self.add()
+        self.to_review()
+        self.ok("round-set", self.JID, "tests=PASS")
+        self.ok("review", self.JID, "security", "--verdict", "CHANGES")
+        path = os.path.join(self.d, "board.json")
+        with open(path) as f:
+            board = json.load(f)
+        del board["jobs"][0]["rounds"][0]["securityBlocker"]  # round recorded before 0.11.1
+        with open(path, "w") as f:
+            json.dump(board, f)
+        self.second_round_to_approve()
+        self.assertIn("security-blocker-rounds: 1", self.preflight(head=SHA2)[1].splitlines())
+
+    def test_invalid_design_approval_forces_notes_mode(self):
+        self.to_approve()
+        path = os.path.join(self.d, "board.json")
+        with open(path) as f:
+            board = json.load(f)
+        board["jobs"][0]["uxDesignNeed"] = "yes"  # no uxDesignApproval on the job
+        with open(path, "w") as f:
+            json.dump(board, f)
+        out = self.preflight()[1]
+        self.assertIn("approved=no", out)
+        self.assertIn("forced-human: UX design approval is not valid", out)
         self.assertIn("mode: notes", out.splitlines())
 
     def test_no_ci_forces_notes_unless_profile_allows(self):

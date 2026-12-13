@@ -40,21 +40,27 @@ Don't run tests to check this — judge from the history and the code.
 You judge what the diff shows; the ux-tester runs UI changes in a browser later, so leave how it
 looks when running to it. Lens: `<skills_dir>/prototype/UI.md` (read it only when UI changed).
 - **Errors and copy** — error messages say what went wrong and what to do; no stack traces or raw
-  exceptions shown to users; names and copy match spec/`CONTEXT.md` vocabulary; help text / usage
-  present for new commands and flags.
+  exceptions shown to users; a user mistake is recoverable (no lost input, a way back); defaults
+  are predictable; names and copy match spec/`CONTEXT.md` vocabulary; help text / usage present
+  for new commands and flags.
 - **CLI output** (CLI only) — aligned columns, consistent wording and casing with existing output,
   colour not the only signal, machine-readable output (e.g. `--json`) unchanged unless the spec says so.
-- **Accessibility** (UI only) — labels on inputs, keyboard reachable controls, visible focus, no
-  colour-only meaning.
+- **Accessibility** (UI only) — labels on inputs, keyboard reachable controls, visible focus,
+  readable contrast, no colour-only meaning.
+- **Visual** (UI only, when the diff adds or changes UI, templates or styles) — hierarchy,
+  spacing, alignment and typography consistent with the existing UI; responsive behaviour: the
+  layout rules in the diff hold at the widths the app supports.
 - **Design system** (UI only) — reuse existing components, styles and tokens from
   `ux_design_system` in profile.md; no hard-coded colours, spacing or fonts where the repo has a
   theme; empty/loading/error states exist for new screens.
 - **Approved design** — when `factory/jobs/<id>/ux-design.md` exists, a screen, state, copy string or
   component it names that is missing from the diff, or a new component it does not list under
   `## Components → New`, is a `[blocker]`. `ux-design.html` is only an illustration.
-A missing or wrong error path, approved-design gap, inaccessible control, or (when `ux-design.md`
-exists) design-system misuse — a token or component not from the UX design system — is a `[blocker]`;
-polish is a `[nit]`. No user-facing surface → write `N/A` under `## UX`.
+A missing or wrong error path, approved-design gap, inaccessible control, a visual defect a user
+would hit (unreadable contrast, a layout the diff breaks at a supported width), or (when
+`ux-design.md` exists) design-system misuse — a token or component not from the UX design
+system — is a `[blocker]`; polish is a `[nit]`, and so is a hard-coded colour, spacing or font
+when there is no `ux-design.md`. No user-facing surface → write `N/A` under `## UX`.
 
 ## Mode (from your prompt)
 - `full` — review the whole change: `diff.patch`.

@@ -127,6 +127,8 @@ class SkillRulesTest(unittest.TestCase):
             self.assertNotRegex(text, r"(?i)four (PASS )?review|all four|four parallel|4 parallel")
         code = read("agents", "reviewer-code.md")
         self.assertIn("## UX", code)  # the code reviewer now owns the static UX checks
+        for needle in ("recoverable", "defaults", "contrast", "hierarchy", "typography", "responsive"):
+            self.assertIn(needle, code)  # nothing the UX reviewer checked is left without an owner
         self.assertIn("prototype/UI.md", code)
         self.assertIn("CLI output", code)  # formatting has an owner when the ux-tester is SKIPPED
         self.assertIn("design-system misuse", code)  # a blocker under an approved ux-design.md
@@ -154,7 +156,13 @@ class SkillRulesTest(unittest.TestCase):
         self.assertNotIn("xhigh", adv)
         self.assertIn("two new attacks", adv)  # lighter delta rounds
         self.assertNotIn("three new", adv)
-        self.assertIn("in this round or an earlier one", adv)  # delta rounds need not re-cover ACs
+        # delta rounds need not re-cover ACs; a full round does (the code may have been rewritten)
+        self.assertIn("coverage since the last `full` round counts", adv)
+        self.assertIn("Last full round: <n>", self.skill)  # the adversary is told which round that was
+        self.assertIn("`Last full round: <n>` in your prompt", adv)
+        self.assertIn("In\n  a `full` round every AC needs an attack in this round", adv)
+        self.assertIn("in the last `full` round or a round after it", approver)
+        self.assertNotIn("attack in some round", approver)
         self.assertIn("callers of anything in `fix-diff.patch`", adv)  # fix regressions stay in scope
         self.assertIn("Small change never applies", adv)  # epic mode has no diffstat
         # one orchestrator-computed value decides the floor, for adversary and approver alike
@@ -186,6 +194,29 @@ class SkillRulesTest(unittest.TestCase):
             self.assertIn("`F %s" % cmd, self.skill)
         for needle in ("preflight.txt", "Mode: notes", "Mode: decide"):
             self.assertIn(needle, self.skill)
+        # preflight vouches for the PR, not the local checkout the approver reads and tests in
+        self.assertIn("git -C .worktrees/<id> rev-parse HEAD", appr)
+        self.assertIn("worktree is not at Head", appr)
+        self.assertIn("compare it with preflight's `head:` line", appr)  # full sha on both sides
+        self.assertIn("re-run what it\n   says would settle it only when the worktree is at `Head`", appr)
+        # GitHub still computing mergeability is a retry, not a conflict
+        self.assertRegex(self.skill, r"mergeable `UNKNOWN` → stay in `approve`")
+        # notes mode still reads the approver's verdict back onto the board
+        notes = self.skill.split("**`mode: notes`**")[1].split("**`mode: decide`**")[0]
+        self.assertIn("F verdict factory/jobs/<id>/decision.md --kind decision", notes)
+        self.assertIn("approver ESCALATE:", notes)
+        self.assertIn("no valid decision.md", notes)
+        self.assertIn("design approval", notes)
+        self.assertIn("cannot read the code at Head", appr)  # never judge files from another commit
+        self.assertIn('PR mergeability unknown > 30 min', self.skill)  # UNKNOWN is a bounded wait
+        self.assertIn("`gh pr view` once more in this pass", self.skill)  # no full pass lost to UNKNOWN
+        # no extra review rounds for theme nits when no design was approved
+        self.assertIn("so is a hard-coded colour, spacing or font\nwhen there is no `ux-design.md`",
+                      read("agents", "reviewer-code.md"))
+        # free text from agent files never goes into a double-quoted shell argument
+        self.assertIn("Never paste it inside double quotes", self.skill)
+        self.assertNotRegex(self.skill, r'"(note|ciReason)=<')
+        self.assertNotIn('--note "<', self.skill)
         # one approver only: no shadow run anywhere
         self.assertNotIn("shadow", sub)
         for text in (appr, self.skill, read("skills", "factory", "scripts", "factory.py")):

@@ -79,6 +79,9 @@ uses up its round like a review CHANGES; `F round-start` exits 3 when the budget
 `F` = `python3 "${CLAUDE_SKILL_DIR}/scripts/factory.py"`, run from the main checkout. It is the
 only writer of `board.json`, validates every move, and appends each one to
 `factory/events.jsonl` (audit trail, metrics). Non-zero exit = refused; read the message.
+**Free text in an argument** (a note, `ciReason=`, a reason copied from an agent's file or a CI
+log) is data that came from the PR, never shell: pass it in single quotes, with every `'`,
+backtick, `$` and newline removed first. Never paste it inside double quotes.
 
 | Command | Use |
 | --- | --- |
@@ -523,7 +526,8 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    4. *Review.* Spawn **all three reviewers (`reviewer-security`, `reviewer-code`,
       `reviewer-adversary`) in one message**, each with:
       `Job <id>. Branch factory/<id>, worktree .worktrees/<id>, Base branch <base>. Round folder factory/jobs/<id>/round-N/. Mode: <full|delta>. Head <sha>. Previous round head <prevSha|none>. Tests: round-N/tests.txt. Write your review there.`
-      (adversary: also `Attack worktree .worktrees/<id>-adv. Small change: <yes|no>.`)
+      (adversary: also `Attack worktree .worktrees/<id>-adv. Small change: <yes|no>. Last full round: <n>.`
+      — the highest round on the board with mode `full`, this round included)
       As each returns, `F review <id> <reviewer> --file factory/jobs/<id>/round-N/review-<reviewer>.md`.
       **WAIT FOR ALL three** — never message the builder mid-round. Exit 4 (missing file or a first
       line that isn't `VERDICT: PASS`/`VERDICT: CHANGES`) → re-spawn just that reviewer once; still
@@ -534,7 +538,8 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       tests, the three verdicts with their one-line summaries, and every `[blocker]` line. This is
       the durable record of the round — the review files themselves stay local.
    6. *Route.*
-      - Any CHANGES → `F transition <id> build`, `SendMessage` `builder-<id>`:
+      - Any CHANGES (a round opened under 0.9.x can still hold a `ux` verdict — a `ux` CHANGES
+        counts, and `F transition <id> approve` refuses it) → `F transition <id> build`, `SendMessage` `builder-<id>`:
         `Round N reviews are in factory/jobs/<id>/round-N/. Fix every [blocker], re-run tests, commit, push, update build.md ("Round N fixes").`
         (If it can't be resumed, spawn a fresh `builder` named `builder-<id>` with the same message
         plus "read build.md for your previous work".) Then **Base moved** for its dependents, then
@@ -604,6 +609,11 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    back to the builder like a review CHANGES — a human only sees the ones code can't fix.
    1. `gh pr checks <pr>` and `gh pr view <pr> --json mergeable,headRefOid`. `headRefOid` must be
       the round's `sha` (it moved → new commits: back to **Review round N+1**).
+      `mergeable` is `UNKNOWN` (GitHub has not computed it yet — it is not a conflict) → run
+      `sleep 5` and the `gh pr view` once more in this pass (GitHub usually answers in seconds).
+      Still `UNKNOWN` → stay in the current stage and re-check next pass, whatever the checks say
+      and even with no checks configured; still `UNKNOWN` after 30 min → **flag**
+      "PR mergeability unknown > 30 min".
       **No checks configured** → `F round-set <id> ci=none`: with `no_ci: allow` pass (the approver
       notes it); with `no_ci: human` the gate passes but the job cannot merge unattended — after
       the approver decides, **flag** "no CI on this PR — human approval required".
@@ -632,7 +642,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       `gh run rerun <run-id> --failed`, `F round-set <id> ciRerun=<sha>`, re-check next pass. Green
       on the re-run → `F round-set <id> ci=flaky`, pass. A deterministic failure (`code`/`test`/
       `lint`/`build`) is never re-run — it goes straight to the builder.
-      Otherwise `F round-set <id> ci=FAILED "ciReason=<one-line reason>"`; board note =
+      Otherwise `F round-set <id> ci=FAILED 'ciReason=<one-line reason>'`; board note =
       `CI failed (<category>): <reason>`. Post ci.md (without the log excerpt) as one PR comment
       starting `<!-- factory:ci round-N -->`, so the PR itself says why it failed.
    4. *Route by category.*
@@ -666,15 +676,23 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    --mergeable <mergeable>` (both from the CI gate's `gh pr view`). It writes
    `factory/jobs/<id>/preflight.txt` — the facts the approver trusts instead of re-checking them —
    ending with `forced-human: <reason|none>` and `mode: decide|notes`. Exit 2 → act on its reason:
-   head moved → **Review round N+1**; not mergeable → the **CI gate**'s conflict path; else **flag**.
+   head moved → **Review round N+1**; mergeable `UNKNOWN` → stay in `approve` and run the **CI gate**
+   again next pass (it flags after 30 min); `CONFLICTING` → the **CI gate**'s conflict path; else **flag**.
    Approver prompt (both modes): `Job <id>. Branch factory/<id>, worktree .worktrees/<id>, Base branch <base>, PR #<pr>, Head <sha>. Rounds 1..N (round N includes ux-test.md). Risk paths: <files|none>. Mode: <decide|notes>. Write factory/jobs/<id>/decision.md.`
-   - **`mode: notes`** — risk paths, no CI with `no_ci: human`, or a security blocker in some round:
+   - **`mode: notes`** — risk paths, no CI with `no_ci: human`, a security blocker in some round, or
+     a UX design approval that is no longer valid:
      a human decides whatever the approver says, so do not make them wait for it.
      `F decision <id> ESCALATE` and **flag** now with the `forced-human` reason (reason only — an
      older decision.md is stale). Then spawn
-     `approver` with `Mode: notes` at effort `medium`; when it returns, post decision.md's first two
+     `approver` with `Mode: notes` at effort `medium`; when it returns,
+     `F verdict factory/jobs/<id>/decision.md --kind decision` and post decision.md's first two
      lines, `## Checks` and `## Notes for the human` as one PR comment starting
-     `<!-- factory:decision -->`.
+     `<!-- factory:decision -->`. The human must see what the approver found, not only why the
+     job was forced to them:
+     - `ESCALATE` → `F set <id> 'note=<forced-human reason> · approver ESCALATE: <its first reason>'`.
+     - exit 4 (no valid decision.md) → re-spawn the approver once; still bad →
+       `F set <id> 'note=<forced-human reason> · approver wrote no valid decision.md'` and say so
+       in a PR comment.
    - **`mode: decide`** — spawn `approver` with `Mode: decide`.
      `F verdict factory/jobs/<id>/decision.md --kind decision`, and post decision.md's first two
      lines + `## Checks` as one PR comment starting `<!-- factory:decision -->`:
@@ -697,7 +715,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    - PR base is `main`: run the **CI gate** again (main may have moved since approval). Pending
      → stay `pr-open`. Passes → `F merge-check <id> --head <headRefOid from gh pr view>` and run
      exactly the command it prints. `merge-check` refuses (head moved since approval, halt, risk,
-     no CI) → act on its reason: head moved → **Review round N+1**; halt → stay `pr-open`;
+     no CI, a security blocker in some round, an invalid UX design approval) → act on its reason: head moved → **Review round N+1**; halt → stay `pr-open`;
      otherwise **flag**. GitHub refuses the merge → **flag**.
    - Merged: `F transition <id> merged`; `git worktree remove .worktrees/<id>`; ensure the issue is closed
      (`gh issue close <N> --comment "merged in #<pr>"` if GitHub didn't auto-close it); `git -C <main> pull
@@ -725,7 +743,7 @@ Each ticket was verified alone; this verifies them together on `main`.
 
 ### Flagging (`flag(job, reason)`)
 
-Never merge. `F transition <id> needs-human --note "<reason>"`; label the PR and issue `needs-human-review`;
+Never merge. `F transition <id> needs-human --note '<reason>'`; label the PR and issue `needs-human-review`;
 post one PR comment with the reason, the "Notes for the human" from decision.md if any, and the
 exact commands to continue (`/factory approve <id>` or `/factory rework <id> "<note>"`). Leave
 the PR **open**. Jobs stacked on or blocked by this one keep waiting (the readiness table).

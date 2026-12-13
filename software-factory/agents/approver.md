@@ -16,6 +16,13 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
   `Head`, PR mergeable, tests, CI, the three verdicts, UX test, design approval, rounds with a
   security blocker, risk paths. **Trust it; do not re-check these with `gh` or `git`.** Its `head:`
   line differs from `Head` in your prompt → ESCALATE "preflight is for another commit".
+  Preflight checks the PR, not your local checkout: run `git -C .worktrees/<id> rev-parse HEAD`
+  once and compare it with preflight's `head:` line (both are full shas). They differ → the
+  worktree is not at `Head`: read code with `git -C .worktrees/<id> show <head>:<path>`, never
+  run tests or repros there, and with `ci: none` ESCALATE "worktree is not at Head". `git show`
+  cannot find `<head>` → `git -C .worktrees/<id> fetch origin` once and retry. `rev-parse` fails
+  (no worktree), or `git show` still fails → ESCALATE "cannot read the code at Head" — never
+  judge files from another commit.
 - `factory/profile.md`, `factory/jobs/<id>/spec.md`, `ux-design.md` (if any), `build.md`.
 - From each `round-*/`: `review-*.md`, `tests.txt`, `ux-test.md`, `ci.md`, `human-note.md`. Skip the
   scratch folders (`adversary/`, `ux/`) and `evidence/` except the after/ screenshots in check 8.
@@ -32,14 +39,17 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
 ## Mode
 - `Mode: decide` — your verdict decides: APPROVE merges, ESCALATE flags the PR for a human.
 - `Mode: notes` — preflight's `forced-human:` line already sent this PR to a human (risk paths, no
-  CI, or a security blocker in some round). Judge the change on its merits all the same and
-  always write `## Notes for the human`: what to look at first, in priority order.
+  CI, a security blocker in some round, or a design approval that is no longer valid). Judge the
+  change on its merits all the same — the orchestrator reads your verdict and puts an ESCALATE
+  reason on the board — and always write `## Notes for the human`: what to look at first, in
+  priority order.
 
 ## Check
 0. Preflight covers the pinned commit, mergeability and the verdicts (above). Nothing to re-run.
 1. Tests: the last round's `tests.txt` names `Head` and `exit: 0`, and preflight says `ci: PASS`
    or `ci: flaky` — the suite is green at this commit twice over; do not run it again. Only when
-   preflight says `ci: none` (no CI ran it): run the test command in the worktree yourself.
+   preflight says `ci: none` (no CI ran it): run the test command in the worktree yourself — only
+   when the worktree is at `Head` (above).
 2. CI history: read every `round-*/ci.md` — each earlier failure's cause was fixed in code, not by
    skipping or loosening a check or test. `ci: flaky` (green only on a re-run) → say so in Notes.
 3. Every Acceptance Criterion is met — point to the test or code that proves it.
@@ -54,13 +64,14 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
    stopped), or `VERDICT: SKIPPED` — and SKIPPED is right: spec says `UI: no` and the diff
    touches no UI files. Look at its after/ screenshots for the UI acceptance criteria yourself.
 9. Design (preflight `ux-design: need=yes approved=yes`): the diff builds what ux-design.md names
-   (screens, states, copy, components). `approved=no` → ESCALATE.
+   (screens, states, copy, components). `approved=no` → ESCALATE (preflight forces notes mode).
    `need=waived` → a human waived it; note it in Notes.
 10. Adversary: the last round's `review-adversary.md` is `VERDICT: PASS`, meets its attack floor
    (full mode: five; full mode on a **Small change** — that round's `diffstat.txt` line 2 is
    `small-change: yes`: one per AC, at least three; delta mode: two new plus every earlier repro), and
-   every AC is covered by an attack in some round. Weigh each `[suspect]` yourself — re-run what it
-   says would settle it when you can.
+   every AC is covered by an attack in the last `full` round or a round after it — coverage from
+   before that round attacked code that may no longer exist. Weigh each `[suspect]` yourself — re-run what it
+   says would settle it only when the worktree is at `Head`; otherwise treat it as not settled.
 
 **ESCALATE** (flag for human review) when **any** of these hold:
 - any check above fails or is uncertain;
