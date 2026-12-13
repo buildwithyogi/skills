@@ -850,6 +850,68 @@ def read_owner(owner_file):
     return held, age
 
 
+def cmd_preflight(a, d):
+    """The approver's deterministic facts, checked once here instead of by the approver."""
+    board = load(d)
+    job = find(board, a.id)
+    if job["stage"] != "approve":
+        raise Fail(2, "%s is in %s, not approve" % (a.id, job["stage"]))
+    rnd = cur_round(job)
+    if a.pr_head != rnd.get("sha"):
+        raise Fail(2, "PR head %s is not the reviewed sha %s — commits landed after review; "
+                      "start a new round" % (a.pr_head, rnd.get("sha")))
+    if a.mergeable != "MERGEABLE":
+        raise Fail(2, "PR is %s, not MERGEABLE — run the CI gate's conflict path" % a.mergeable)
+    if rnd.get("tests") != "PASS" or not all_pass(rnd) or rnd.get("uxTest") not in ("PASS", "SKIPPED"):
+        raise Fail(2, "round %s is not review-clean" % rnd["n"])
+    if rnd.get("ci") not in ("PASS", "flaky", "none"):
+        raise Fail(2, "round %s ci is %s — run the CI gate first" % (rnd["n"], rnd.get("ci")))
+    need = job.get("uxDesignNeed") or "no"
+    design = "need=%s" % need
+    if need == "yes":
+        design += " approved=%s" % ("no (%s)" % design_invalid(job, d) if design_invalid(job, d) else "yes")
+    sec = [str(r["n"]) for r in job.get("rounds", []) if r.get("reviews", {}).get("security") == "CHANGES"]
+    forced = []
+    if job.get("risk"):
+        forced.append("risk paths touched: " + ", ".join(job["risk"]))
+    no_ci = profile_value(a.profile, "no_ci") if os.path.exists(a.profile) else ""
+    if rnd.get("ci") == "none" and no_ci != "allow":
+        forced.append("no CI on this PR — human approval required")
+    if sec:
+        forced.append("security blocker in round " + ", ".join(sec))
+    lines = [
+        "head: " + rnd["sha"],
+        "pr-head: match",
+        "mergeable: yes",
+        "tests: PASS",
+        "ci: " + rnd["ci"],
+        "reviews: " + " ".join("%s=PASS" % r for r in REVIEWERS),
+        "rounds: %d (%s)" % (rnd["n"], ",".join(r.get("mode", "?") for r in job["rounds"])),
+        "ux-test: " + rnd["uxTest"],
+        "ux-design: " + design,
+        "security-blocker-rounds: " + (",".join(sec) or "none"),
+        "risk: " + (", ".join(job.get("risk") or []) or "none"),
+        "forced-human: " + ("; ".join(forced) or "none"),
+        "mode: " + ("notes" if forced else "decide"),
+    ]
+    text = "\n".join(lines) + "\n"
+    path = job_file(d, job, "preflight.txt")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    event(d, "preflight", a.id, round=rnd["n"], mode="notes" if forced else "decide")
+    sys.stdout.write(text)
+
+
+def cmd_agent_mark(a, d):
+    """agent-start / agent-end: timing events only — `metrics` pairs them per job and agent."""
+    find(load(d), a.id)
+    data = {"agent": a.agent}
+    if getattr(a, "round", None) is not None:
+        data["round"] = a.round
+    event(d, a.cmd, a.id, **data)
+
+
 # ---------------------------------------------------------------- git / profile
 
 def profile_value(profile, key):
@@ -929,9 +991,16 @@ def cmd_conflicts(a, d):
 
 # ---------------------------------------------------------------- metrics
 
+def median(values):
+    v = sorted(values)
+    mid = len(v) // 2
+    return v[mid] if len(v) % 2 else (v[mid - 1] + v[mid]) // 2
+
+
 def cmd_metrics(a, d):
     path = os.path.join(d, "events.jsonl")
     jobs = {}
+    open_agents, durations = {}, {}
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             for line in f:
@@ -946,6 +1015,13 @@ def cmd_metrics(a, d):
                                           "escalations": 0, "ciFailed": 0, "flaky": 0,
                                           "uxChanges": 0, "reasons": [], "uxDesignWaitMin": 0,
                                           "uxDesignReviews": 0, "_reviewSince": ""})
+                if e["event"] == "agent-start":
+                    open_agents[(jid, e.get("agent"))] = e["ts"]
+                elif e["event"] == "agent-end":
+                    since = open_agents.pop((jid, e.get("agent")), None)
+                    if since:
+                        durations.setdefault(e.get("agent"), []).append(
+                            int((parse_ts(e["ts"]) - parse_ts(since)).total_seconds()))
                 if e["event"] in ("transition", "rework"):
                     if e.get("dst") == "ux-design-review":
                         m["_reviewSince"] = e["ts"]
@@ -992,6 +1068,8 @@ def cmd_metrics(a, d):
         "ciFailures": sum(m["ciFailed"] for m in rows), "flaky": sum(m["flaky"] for m in rows),
         "avgUxDesignWaitMin": int(sum(m["uxDesignWaitMin"] for m in waited) / len(waited))
         if waited else None,
+        "agents": dict((k, {"n": len(v), "p50Sec": median(v), "maxSec": max(v)})
+                       for k, v in durations.items()),
     }
     with open(os.path.join(d, "metrics.json"), "w", encoding="utf-8") as f:
         json.dump({"summary": summary, "jobs": rows}, f, indent=2)
@@ -1160,6 +1238,21 @@ def build_parser():
     s.add_argument("--repo", default=".")
     s.add_argument("--max", type=int, default=2, help="conflict rounds before a human is asked")
     s.set_defaults(fn=cmd_conflicts)
+
+    s = sub.add_parser("preflight", help="approver facts → jobs/<id>/preflight.txt (decide | notes mode)")
+    s.add_argument("id")
+    s.add_argument("--pr-head", required=True, help="the PR's headRefOid")
+    s.add_argument("--mergeable", required=True, help="the PR's mergeable state")
+    s.add_argument("--profile", default="factory/profile.md")
+    s.set_defaults(fn=cmd_preflight)
+
+    for name in ("agent-start", "agent-end"):
+        s = sub.add_parser(name, help="timing event for one agent run (metrics)")
+        s.add_argument("id")
+        s.add_argument("agent")
+        if name == "agent-start":
+            s.add_argument("--round", type=int)
+        s.set_defaults(fn=cmd_agent_mark)
 
     s = sub.add_parser("metrics", help="per-job and factory metrics from events.jsonl")
     s.set_defaults(fn=cmd_metrics)

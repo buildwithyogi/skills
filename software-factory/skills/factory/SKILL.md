@@ -95,7 +95,9 @@ only writer of `board.json`, validates every move, and appends each one to
 | `F ux-design-peers <id>` | jobs sharing a screen: `id · stage · approved\|in-flight\|none · screens · ux-design.md` |
 | `F ux-design-artifact <id\|ux-design-system> --slug <uuid> --url <url> --version <v> [--rebind "<why>"]` | bind a ticket (or the repo's UX design system) to its one Claude artifact; refuses a second owner or a silent slug change |
 | `F verdict <file> --kind ux\|decision\|ux-design` | read `ux-test.md` / `decision.md` / `ux-design.md` strictly |
+| `F preflight <id> --pr-head <headRefOid> --mergeable <state>` | approver facts → `jobs/<id>/preflight.txt`; last line `mode: decide\|notes`; exit 2 = not approvable as is |
 | `F decision <id> APPROVE --sha <sha> [--human]` · `F decision <id> ESCALATE` | approval, pinned to the reviewed commit |
+| `F agent-start <id> <agent> [--round N]` · `F agent-end <id> <agent>` | timing events for one agent run |
 | `F merge-check <id> --head <current PR head>` | prints the exact merge command, or refuses |
 | `F rework <id>` | human rework: back to `build`, round budget reset |
 | `F repin <id> --sha <new head> --reason …` | restack only: same patch-id, new commit ids — move the approval pin |
@@ -105,6 +107,10 @@ only writer of `board.json`, validates every move, and appends each one to
 | `F diff-match --key risk_globs --base <base> --head factory/<id>` | changed files matching profile globs (exit 10 = some) |
 | `F conflicts <id> --base origin/<base> --head factory/<id>` | would it conflict? 0 clean · 11 builder resolves · 12 flag (risk paths, or > 2 conflicts) |
 | `F stuck --minutes 60` · `F show [<id>]` · `F epic <N>` · `F metrics` · `F validate` | reporting |
+
+**Timing.** Run `F agent-start <id> <agent>` just before you spawn or resume an agent for a job
+and `F agent-end <id> <agent>` when it returns (`<agent>` = its name: `builder`, `reviewer-code`, …,
+`approver`). They only write events; `F metrics` reports p50 and max seconds per agent.
 
 ## Hard rules
 
@@ -163,6 +169,7 @@ factory/jobs/<id>/round-N/human-note.md                     you (rework only)
 factory/plans/<slug>/epic-check.md                          epic check (reviewer-adversary, epic mode)
 factory/ux.lock/                                            single-instance UX-test lock (F lock ux)
 factory/.ux-tools/                                          Playwright install for ux-tester (setup)
+factory/jobs/<id>/preflight.txt                             F preflight: facts the approver trusts (head, CI, verdicts, mode)
 factory/jobs/<id>/decision.md                               approver
 docs/adr/NNNN-slug.md, CONTEXT.md     in the repo, via a docs PR
 ```
@@ -655,16 +662,26 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    find red CI).
    *Risk paths (deterministic, before the approver):* `F diff-match --key risk_globs --base <base>
    --head factory/<id>` — exit 10 → `F set <id> risk=<files, comma-separated>`; exit 0 → `F set <id> risk=`.
-   Spawn `approver`: `Job <id>. Branch factory/<id>, worktree .worktrees/<id>, Base branch <base>, PR #<pr>, Head <sha>. Rounds 1..N (round N includes ux-test.md). Risk paths: <files|none>. Write factory/jobs/<id>/decision.md.`
-   `F verdict factory/jobs/<id>/decision.md --kind decision`, and post decision.md's first two
-   lines + `## Checks` as one PR comment starting `<!-- factory:decision -->`:
-   - `APPROVE` → `F decision <id> APPROVE --sha <sha>` (refused if commits landed after the
-     review → new round). Then, in this order:
-     risk paths set → **flag** "risk paths touched: <files>";
-     `noCi` and `no_ci: human` → **flag** "no CI on this PR — human approval required";
-     otherwise add label `factory-approved`, `F transition <id> pr-open`, then **Merge**.
-   - `ESCALATE` or anything else (exit 4) → `F decision <id> ESCALATE`, **flag**, note = the
-     approver's first reason.
+   *Preflight (deterministic, before the approver):* `F preflight <id> --pr-head <headRefOid>
+   --mergeable <mergeable>` (both from the CI gate's `gh pr view`). It writes
+   `factory/jobs/<id>/preflight.txt` — the facts the approver trusts instead of re-checking them —
+   ending with `forced-human: <reason|none>` and `mode: decide|notes`. Exit 2 → act on its reason:
+   head moved → **Review round N+1**; not mergeable → the **CI gate**'s conflict path; else **flag**.
+   Approver prompt (both modes): `Job <id>. Branch factory/<id>, worktree .worktrees/<id>, Base branch <base>, PR #<pr>, Head <sha>. Rounds 1..N (round N includes ux-test.md). Risk paths: <files|none>. Mode: <decide|notes>. Write factory/jobs/<id>/decision.md.`
+   - **`mode: notes`** — risk paths, no CI with `no_ci: human`, or a security blocker in some round:
+     a human decides whatever the approver says, so do not make them wait for it.
+     `F decision <id> ESCALATE` and **flag** now with the `forced-human` reason (reason only — an
+     older decision.md is stale). Then spawn
+     `approver` with `Mode: notes` at effort `medium`; when it returns, post decision.md's first two
+     lines, `## Checks` and `## Notes for the human` as one PR comment starting
+     `<!-- factory:decision -->`.
+   - **`mode: decide`** — spawn `approver` with `Mode: decide`.
+     `F verdict factory/jobs/<id>/decision.md --kind decision`, and post decision.md's first two
+     lines + `## Checks` as one PR comment starting `<!-- factory:decision -->`:
+     - `APPROVE` → `F decision <id> APPROVE --sha <sha>` (refused if commits landed after the
+       review → new round), add label `factory-approved`, `F transition <id> pr-open`, then **Merge**.
+     - `ESCALATE` or anything else (exit 4) → `F decision <id> ESCALATE`, **flag**, note = the
+       approver's first reason.
 
    **Merge** (a `pr-open` job; re-evaluated on every scheduler pass):
    - PR base ≠ `main` (stacked): wait until the base blocker is `merged`. Then **restack**: in the

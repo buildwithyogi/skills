@@ -515,6 +515,108 @@ class DesignTest(Base):
             self.assertIn("uxDesignWaitMin", json.load(f)["jobs"][0])
 
 
+class ApproverTest(Base):
+    JID = "42-rate-limit"
+
+    def to_approve(self, ci="PASS"):
+        self.add()
+        self.to_review()
+        self.pass_all()
+        self.ok("round-set", self.JID, "uxTest=SKIPPED", "ci=" + ci)
+        self.ok("transition", self.JID, "approve")
+
+    def preflight(self, *extra, **kw):
+        return self.run_cli("preflight", self.JID, "--pr-head", kw.get("head", SHA1),
+                            "--mergeable", kw.get("mergeable", "MERGEABLE"),
+                            "--profile", os.path.join(self.d, "profile.md"), *extra)
+
+    def profile(self, text):
+        with open(os.path.join(self.d, "profile.md"), "w") as f:
+            f.write(text)
+
+    def test_preflight_clean_job_is_decide_mode(self):
+        self.to_approve()
+        code, out, _ = self.preflight()
+        self.assertEqual(code, 0)
+        for line in ("head: " + SHA1, "pr-head: match", "mergeable: yes", "tests: PASS", "ci: PASS",
+                     "ux-test: SKIPPED", "security-blocker-rounds: none", "forced-human: none",
+                     "mode: decide"):
+            self.assertIn(line, out.splitlines(), line)
+        with open(os.path.join(self.d, "jobs", self.JID, "preflight.txt")) as f:
+            self.assertEqual(f.read(), out)
+
+    def test_preflight_refuses_moved_head_and_unmergeable(self):
+        self.to_approve()
+        self.assertEqual(self.preflight(head=SHA2)[0], 2)
+        self.assertEqual(self.preflight(mergeable="CONFLICTING")[0], 2)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "jobs", self.JID, "preflight.txt")))
+
+    def test_preflight_needs_approve_stage(self):
+        self.add()
+        self.to_review()
+        self.assertEqual(self.preflight()[0], 2)
+
+    def test_risk_paths_force_notes_mode(self):
+        self.to_approve()
+        self.ok("set", self.JID, "risk=.github/ci.yml,infra/main.tf")
+        out = self.preflight()[1]
+        self.assertIn("forced-human: risk paths touched: .github/ci.yml, infra/main.tf", out)
+        self.assertIn("mode: notes", out.splitlines())
+
+    def test_security_blocker_in_any_round_forces_notes_mode(self):
+        self.add()
+        self.to_review()
+        self.ok("round-set", self.JID, "tests=PASS")
+        self.ok("review", self.JID, "security", "--verdict", "CHANGES")
+        self.ok("review", self.JID, "code", "--verdict", "PASS")
+        self.ok("review", self.JID, "adversary", "--verdict", "PASS")
+        self.ok("transition", self.JID, "build")
+        self.ok("round-start", self.JID, "--sha", SHA2)
+        self.pass_all()
+        self.ok("round-set", self.JID, "uxTest=SKIPPED", "ci=PASS")
+        self.ok("transition", self.JID, "approve")
+        out = self.preflight(head=SHA2)[1]
+        self.assertIn("security-blocker-rounds: 1", out.splitlines())
+        self.assertIn("forced-human: security blocker in round 1", out)
+        self.assertIn("mode: notes", out.splitlines())
+
+    def test_no_ci_forces_notes_unless_profile_allows(self):
+        self.to_approve(ci="none")
+        out = self.preflight()[1]  # no profile → the safe default: a human
+        self.assertIn("ci: none", out.splitlines())
+        self.assertIn("mode: notes", out.splitlines())
+        self.profile("no_ci: human\n")
+        self.assertIn("mode: notes", self.preflight()[1].splitlines())
+        self.profile("no_ci: allow   # trusted repo\n")
+        self.assertIn("mode: decide", self.preflight()[1].splitlines())
+
+    def events(self):
+        with open(os.path.join(self.d, "events.jsonl")) as f:
+            return [json.loads(line) for line in f]
+
+    def test_agent_timing_events_and_metrics(self):
+        self.add()
+        self.ok("agent-start", self.JID, "approver", "--round", "2")
+        self.ok("agent-end", self.JID, "approver")
+        ev = [e for e in self.events() if e["event"].startswith("agent-")]
+        self.assertEqual([(e["event"], e["agent"]) for e in ev],
+                         [("agent-start", "approver"), ("agent-end", "approver")])
+        self.assertEqual(ev[0]["round"], 2)
+        self.assertEqual(self.run_cli("agent-end", self.JID, "builder")[0], 0)  # unmatched: ignored
+        with open(os.path.join(self.d, "events.jsonl"), "w") as f:
+            for ts, kind, agent in (("2026-01-01T00:00:00Z", "agent-start", "approver"),
+                                    ("2026-01-01T00:00:10Z", "agent-start", "reviewer-adversary"),
+                                    ("2026-01-01T00:01:40Z", "agent-end", "approver"),
+                                    ("2026-01-01T00:05:10Z", "agent-end", "reviewer-adversary"),
+                                    ("2026-01-01T01:00:00Z", "agent-start", "approver"),
+                                    ("2026-01-01T01:05:00Z", "agent-end", "approver"),
+                                    ("2026-01-01T02:00:00Z", "agent-start", "approver")):  # never ended
+                f.write(json.dumps({"ts": ts, "event": kind, "job": self.JID, "agent": agent}) + "\n")
+        summary = json.loads(self.ok("metrics").splitlines()[0])
+        self.assertEqual(summary["agents"]["approver"], {"n": 2, "p50Sec": 200, "maxSec": 300})
+        self.assertEqual(summary["agents"]["reviewer-adversary"], {"n": 1, "p50Sec": 300, "maxSec": 300})
+
+
 class ReadyTest(Base):
     def ready(self, *args):
         return dict((r["id"], r) for r in

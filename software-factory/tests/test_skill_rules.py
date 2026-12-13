@@ -116,8 +116,9 @@ class SkillRulesTest(unittest.TestCase):
         texts = [self.skill, read("README.md"),
                  read("skills", "factory", "templates", "README.md"),
                  read("skills", "factory", "templates", "dashboard.html"),
-                 read(".claude-plugin", "plugin.json"),
-                 read(".claude-plugin", "marketplace-entry.json")]
+                 read(".claude-plugin", "plugin.json")]
+        if os.path.exists(os.path.join(ROOT, ".claude-plugin", "marketplace-entry.json")):
+            texts.append(read(".claude-plugin", "marketplace-entry.json"))  # regen deletes it after a merge
         texts += [read("agents", n) for n in sorted(os.listdir(os.path.join(ROOT, "agents")))]
         for text in texts:
             self.assertNotIn("reviewer-ux", text)
@@ -166,6 +167,29 @@ class SkillRulesTest(unittest.TestCase):
         a, b = floor.search(adv), floor.search(approver)
         self.assertTrue(a and b)
         self.assertEqual([w.replace("attacks", "").strip() for w in a.groups()], list(b.groups()))
+
+    def test_approver_is_fast_and_reads_preflight(self):
+        appr = read("agents", "approver.md")
+        self.assertIn("effort: high", appr)
+        self.assertNotIn("xhigh", appr)
+        self.assertIn("preflight.txt", appr)
+        self.assertIn("diff.patch", appr)  # the whole change, precomputed
+        # deterministic facts come from preflight: no gh calls, no second suite run when CI exists
+        self.assertNotIn("gh pr", appr)
+        self.assertNotIn("Run the test command in the worktree yourself. Must be green.", appr)
+        self.assertIn("`ci: none`", appr)  # the one case it still runs the tests
+        self.assertNotIn("every `round-*/` file", appr)
+        self.assertIn("Mode: notes", appr)
+        sub = factory.build_parser()._subparsers._group_actions[0].choices
+        for cmd in ("preflight", "agent-start", "agent-end"):
+            self.assertIn(cmd, sub)
+            self.assertIn("`F %s" % cmd, self.skill)
+        for needle in ("preflight.txt", "Mode: notes", "Mode: decide"):
+            self.assertIn(needle, self.skill)
+        # one approver only: no shadow run anywhere
+        self.assertNotIn("shadow", sub)
+        for text in (appr, self.skill, read("skills", "factory", "scripts", "factory.py")):
+            self.assertNotIn("shadow", text.lower())
 
     def test_builder_and_approver_contracts(self):
         self.assertIn("SPEC-GAP", read("agents", "builder.md"))
