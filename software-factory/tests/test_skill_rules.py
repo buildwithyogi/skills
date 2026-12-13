@@ -51,11 +51,58 @@ class SkillRulesTest(unittest.TestCase):
             self.assertIn(needle, self.skill)
 
     def test_agents_exist_for_every_spawn(self):
-        names = set(re.findall(r"`(planner|spec-writer|builder|reviewer-[a-z]+|ux-tester|approver)`", self.skill))
+        names = set(re.findall(r"`(planner|spec-writer|ux-designer|builder|reviewer-[a-z]+|ux-tester|approver)`", self.skill))
         for n in names:
             self.assertTrue(os.path.exists(os.path.join(ROOT, "agents", n + ".md")), n)
         for r in factory.REVIEWERS:
             self.assertIn("reviewer-" + r, names)
+
+    def test_orchestrator_agent_defers_to_the_skill(self):
+        text = read("agents", "orchestrator.md")
+        self.assertIn("name: orchestrator", text)
+        self.assertNotIn("\ntools:", text)  # needs Agent, SendMessage, AskUserQuestion, Skill …
+        self.assertIn("/software-factory:factory", text)
+        sub = factory.build_parser()._subparsers._group_actions[0].choices
+        used = set(re.findall(r"`F ([a-z][a-z-]+)", text))
+        self.assertLessEqual({"merge-check", "stuck", "show"}, used)
+        self.assertEqual(used - set(sub), set(), "orchestrator.md uses unknown factory.py commands")
+        self.assertIn("git worktree list", text)  # factory/ lives only in the main checkout
+        self.assertIn("Without `F`", text)  # no merge or board change before the skill loads
+        self.assertIn("orchestrator agent", self.skill)  # guard scope stays documented
+
+    def test_design_stage_is_wired(self):
+        self.assertIn("ux-designer", self.skill)
+        for cmd in ("ux-design-approve", "ux-design-rework", "ux-design-waive"):
+            self.assertIn("### `%s" % cmd, self.skill)
+            self.assertIn(cmd, read("agents", "orchestrator.md"))
+        for label in ("needs-ux-design", "ux-design-review", "ux-design-approved"):
+            self.assertIn(label, self.skill)
+        self.assertIn("ux_design_system:", self.skill)  # setup writes it into the profile
+        designer = read("agents", "ux-designer.md")
+        for needle in ("UX-DESIGN: READY | CONFLICT | OPEN QUESTIONS", "{{DESIGN_HTML_URL}}",
+                       "UX design system job: yes", "ux-design-peers"):
+            self.assertIn(needle, designer)
+        self.assertIn("{{DESIGN_HTML_URL}}", self.skill)
+        # one artifact per ticket, bound by slug in board + issue marker + page meta
+        for needle in ("factory:ux-design-artifact", "`F ux-design-artifact", "read_artifact",
+                       "never by searching titles", "shared_live", "read_comments"):
+            self.assertIn(needle, self.skill)
+        for meta in ("factory:repo", "factory:issue", "factory:job", "factory:round",
+                     "factory:spec-sha"):
+            self.assertIn(meta, designer)
+            self.assertIn("factory:", self.skill)
+        self.assertIn("#screen-", designer)  # bare #settings etc. are reserved by the viewer
+        self.assertIn("UX design system job:", self.skill)
+        self.assertTrue(factory.VERDICT_RE["ux-design"].match("UX-DESIGN: OPEN QUESTIONS"))
+        builder = read("agents", "builder.md")
+        self.assertIn("UX-DESIGN-GAP", builder)
+        self.assertIn("UX-DESIGN-GAP", self.skill)
+        for agent in ("builder", "reviewer-ux", "ux-tester", "approver"):
+            self.assertIn("ux-design.md", read("agents", agent + ".md"), agent)
+        planner = read("agents", "planner.md")
+        self.assertIn("T0: UX design system", planner)
+        self.assertIn("Screens:", planner)
+        self.assertIn("Screens:", read("agents", "spec-writer.md"))
 
     def test_reviewers_do_not_run_the_suite(self):
         for r in ("code", "security", "ux"):
@@ -95,6 +142,15 @@ class SkillRulesTest(unittest.TestCase):
                 found += 1
                 self.assertIsNone(guard.check(cmd.replace("<", "").replace(">", ""), True), cmd)
         self.assertGreater(found, 3)
+
+    def test_plain_writing_only_for_human_read_text(self):
+        self.assertIn("name: plain-writing", read("skills", "factory", "library", "plain-writing", "SKILL.md"))
+        self.assertIn("plain-writing/SKILL.md", self.skill)
+        for name in ("spec-writer", "planner", "ux-designer", "builder", "approver", "ux-tester",
+                     "reviewer-adversary"):
+            self.assertIn("plain-writing/SKILL.md", read("agents", name + ".md"), name)
+        for name in ("reviewer-code", "reviewer-security", "reviewer-ux"):
+            self.assertNotIn("plain-writing", read("agents", name + ".md"), name)
 
     def test_plugin_manifest(self):
         m = json.loads(read(".claude-plugin", "plugin.json"))

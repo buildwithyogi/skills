@@ -88,4 +88,6 @@ prompt; the attack worktree is the one named there (a detached `origin/main`). A
 between tickets: contracts one ticket assumed and another implemented, flows that cross tickets,
 ACs an earlier ticket met and a later one broke. Output file: the `epic-check.md` path in your
 prompt, same format (Target column: `T<n> AC<m>`), scratch scripts in an `epic-adversary/` folder
-next to it. At least one attack per ticket.
+next to it. At least one attack per ticket. epic-check.md is posted in full for a human: write its
+summary line and finding text by `<skills_dir>/plain-writing/SKILL.md` (`skills_dir` in
+profile.md); the format and tokens stay the same. Round reviews keep their current style.

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -25,17 +26,22 @@ import tempfile
 import time
 
 REVIEWERS = ("security", "ux", "code", "adversary")
-STAGES = ("blocked", "spec", "build", "review", "ux-queue", "ux-test", "approve",
-          "pr-open", "merged", "needs-human", "closed")
-ACTIVE = ("spec", "build", "review", "ux-queue", "ux-test", "approve")
+STAGES = ("blocked", "spec", "ux-design", "ux-design-review", "build", "review", "ux-queue", "ux-test",
+          "approve", "pr-open", "merged", "needs-human", "closed")
+# `ux-design-review` waits on a human: it holds no parallel slot and is never "stuck".
+ACTIVE = ("spec", "ux-design", "build", "review", "ux-queue", "ux-test", "approve")
+# A design is "in flight" (not settled) in these stages: overlapping screens wait for it.
+DESIGN_OPEN = ("spec", "ux-design", "ux-design-review")
 TERMINAL = ("merged", "closed")
 
 # stage -> stages reachable with `transition`. `review` is entered only by `round-start`,
 # `build` from needs-human only by `rework`; merged/closed from anywhere need --external.
 TRANSITIONS = {
     "blocked": ("spec", "needs-human"),
-    "spec": ("build", "needs-human"),
-    "build": ("spec", "needs-human"),
+    "spec": ("ux-design", "build", "blocked", "needs-human"),
+    "ux-design": ("ux-design-review", "spec", "needs-human"),
+    "ux-design-review": ("ux-design", "build", "spec", "needs-human"),
+    "build": ("spec", "ux-design", "needs-human"),
     "review": ("build", "ux-queue", "approve", "needs-human"),
     "ux-queue": ("ux-test", "build", "needs-human"),
     "ux-test": ("build", "approve", "needs-human"),
@@ -54,15 +60,21 @@ ROUND_ENUMS = {
 }
 ROUND_FREE = ("ciReason", "ciRerun", "sha", "prevSha")
 JOB_INT = ("pr", "issue", "epic", "conflicts")
-JOB_BOOL = ("uiImpact",)
+JOB_BOOL = ("uiImpact", "uxDesignSystem")
 JOB_STR = ("base", "uxQueuedAt", "note", "title", "sha", "epicBase", "plan", "ticket")
-JOB_LIST = ("risk", "blockedBy")
+JOB_LIST = ("risk", "blockedBy", "screens")
+# uxDesignNeed only tightens through `set`: "" → no|yes, no → yes. Only `ux-design-waive` (a human,
+# from the session) relaxes yes → waived. GitHub labels can therefore add the gate, never drop it.
+DESIGN_NEED = ("", "no", "yes", "waived")
+DESIGN_NEED_UP = {"": ("no", "yes"), "no": ("yes",), "yes": (), "waived": ()}
 
 ID_RE = re.compile(r"^\d+-[a-z0-9]+(?:-[a-z0-9]+)*$")
+SLUG_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 VERDICT_RE = {
     "review": re.compile(r"^VERDICT:\s*(PASS|CHANGES)\s*$"),
     "ux": re.compile(r"^VERDICT:\s*(PASS|CHANGES|BLOCKED|SKIPPED)\s*$"),
     "decision": re.compile(r"^(APPROVE|ESCALATE)\b"),
+    "ux-design": re.compile(r"^UX-DESIGN:\s*(READY|CONFLICT|OPEN QUESTIONS)\s*$"),
 }
 
 LOCK_STALE_MIN = {"run": 120, "ux": 45}
@@ -151,15 +163,93 @@ def all_pass(rnd):
     return all(rnd.get("reviews", {}).get(r) == "PASS" for r in REVIEWERS)
 
 
-def guard(job, dst):
+def file_hash(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except (IOError, OSError):
+        return ""
+
+
+def job_file(d, job, name):
+    return os.path.join(d, "jobs", job["id"], name)
+
+
+def norm_screen(s):
+    s = s.strip().lower()
+    return s.rstrip("/") or "/"
+
+
+def overlap(a, b):
+    return sorted(set(map(norm_screen, a.get("screens") or []))
+                  & set(map(norm_screen, b.get("screens") or [])))
+
+
+def design_blocker(job, board, peer_stages):
+    """Why this UI job may not start a design now (None = it may)."""
+    if job.get("uxDesignNeed") in ("no", "waived"):
+        return None
+    if not (job.get("screens") or job.get("uxDesignNeed") == "yes"):
+        return None
+    for o in board["jobs"]:
+        if o is job:
+            continue
+        if o.get("uxDesignSystem") and not job.get("uxDesignSystem") and o["stage"] not in TERMINAL:
+            return "UX design system job %s is not merged yet" % o["id"]
+        shared = overlap(job, o)
+        settled = o.get("uxDesignApproval") and o["stage"] != "spec"  # approved, not being re-specced
+        if shared and o["stage"] in peer_stages and not settled:
+            return "%s is designing the same screen(s) %s (%s)" % (
+                o["id"], ", ".join(shared), o["stage"])
+    return None
+
+
+def design_invalid(job, d):
+    """Why the job's design approval does not cover the current spec and design (None = valid)."""
+    appr = job.get("uxDesignApproval")
+    if not appr:
+        return "no approved UX design (ux-design → ux-design-review → ux-design-approve)"
+    if file_hash(job_file(d, job, "spec.md")) != appr.get("spec"):
+        return "spec.md changed since the UX design was approved — re-run ux-design"
+    if file_hash(job_file(d, job, "ux-design.md")) != appr.get("ux-design"):
+        return "ux-design.md changed since it was approved — ux-design-review again"
+    return None
+
+
+def guard(job, dst, d=None, board=None):
     """Preconditions a legal edge still has to meet. Returns an error string or None."""
     src = job["stage"]
+    need = job.get("uxDesignNeed", "")
+    if dst == "ux-design":
+        if need != "yes":
+            return "ux-design needs uxDesignNeed=yes (now %r)" % need
+        if src == "spec" and board is not None:
+            err = design_blocker(job, board, ("ux-design", "ux-design-review"))
+            if err:
+                return err + " — `transition <id> blocked`, `ready` restarts it"
+    if dst == "ux-design-review":
+        v = ""
+        try:
+            v = read_verdict(job_file(d, job, "ux-design.md"), "ux-design")
+        except Fail as e:
+            return str(e)
+        if v == "OPEN QUESTIONS":
+            return "ux-design.md has OPEN QUESTIONS — answer them and re-run the designer"
+    if dst == "build" and need == "yes":
+        err = design_invalid(job, d)
+        if err:
+            return "UI job needs an approved UX design: " + err
+    if dst == "ux-queue" and need not in ("yes", "waived"):
+        return ("UI changed but the job has no approved UX design (uxDesignNeed %r) — flag it; "
+                "the human reworks it into ux-design or runs ux-design-waive" % need)
     if src == "review" and dst in ("ux-queue", "approve"):
         rnd = cur_round(job)
         if rnd.get("tests") != "PASS":
             return "round %s tests are not PASS" % rnd["n"]
         if not all_pass(rnd):
             return "round %s does not have four PASS reviews" % rnd["n"]
+        if dst == "approve" and job.get("uiImpact"):
+            return "review → approve: the job is UI-impacting (ux-queue)"
         if dst == "approve" and rnd.get("uxTest") != "SKIPPED":
             return "review → approve needs uxTest SKIPPED (UI jobs go through ux-queue)"
     if src == "ux-test" and dst == "approve" and cur_round(job).get("uxTest") != "PASS":
@@ -208,6 +298,8 @@ def cmd_add(a, d):
         "stage": "blocked", "round": 0, "roundBase": 0, "reviews": {}, "rounds": [],
         "uiImpact": None, "uxQueuedAt": "", "risk": [], "sha": "", "approvedSha": "",
         "decision": None, "humanApproved": False, "noCi": False, "note": "",
+        "uxDesignNeed": "", "uxDesignSystem": False, "screens": [], "uxDesignRound": 0,
+        "uxDesignApproval": None, "uxDesignArtifact": None,
         "updated": now(),
     }
     board["jobs"].append(job)
@@ -240,13 +332,15 @@ def cmd_transition(a, d):
     else:
         if dst == "needs-human" and not a.note:
             raise Fail(1, "needs-human requires --note <reason>")
-        err = guard(job, dst)
+        err = guard(job, dst, d, board)
         if err:
             raise Fail(2, "%s → %s refused for %s: %s" % (src, dst, a.id, err))
     if dst == "build" and src in ("approve", "pr-open"):
         job["decision"], job["approvedSha"], job["humanApproved"] = None, "", False
     if dst == "ux-queue":
         job["uxQueuedAt"] = now()
+    if dst == "ux-design":
+        enter_design(job)
     job["stage"] = dst
     if a.note is not None:
         job["note"] = a.note
@@ -375,6 +469,12 @@ def cmd_set(a, d):
             job[k] = split_list(v)
         elif k in JOB_STR:
             job[k] = v
+        elif k == "uxDesignNeed":
+            cur = job.get("uxDesignNeed", "")
+            if v not in DESIGN_NEED_UP.get(cur, ()):
+                raise Fail(1, "uxDesignNeed %r → %r not allowed: it only tightens (\"\" → no|yes, "
+                              "no → yes); a human relaxes it with ux-design-waive" % (cur, v))
+            job[k] = v
         else:
             raise Fail(1, "field %r is not settable (stage/round/reviews/decision have "
                           "their own commands)" % k)
@@ -420,11 +520,102 @@ def cmd_rework(a, d):
     src = job["stage"]
     job["roundBase"] = job.get("round", 0)
     job["decision"], job["approvedSha"], job["humanApproved"] = None, "", False
-    job["stage"], job["note"] = "build", "human rework"
+    dst = "build"
+    if job.get("uxDesignNeed") == "yes" and design_invalid(job, d):
+        dst = "ux-design"
+        enter_design(job)
+    job["stage"], job["note"] = dst, "human rework"
     touch(job)
     save(d, board)
-    event(d, "rework", a.id, src=src, round=job.get("round", 0))
-    print("%s: %s → build (human rework; round budget reset)" % (a.id, src))
+    event(d, "rework", a.id, src=src, dst=dst, round=job.get("round", 0))
+    print("%s: %s → %s (human rework; round budget reset)" % (a.id, src, dst))
+
+
+def enter_design(job):
+    job["uxDesignApproval"] = None
+    job["uxDesignRound"] = job.get("uxDesignRound", 0) + 1
+
+
+def cmd_design_approve(a, d):
+    """The human approved the design: pin the approval to the current spec.md and ux-design.md."""
+    board = load(d)
+    job = find(board, a.id)
+    if job["stage"] != "ux-design-review":
+        raise Fail(2, "%s is in %s, not ux-design-review" % (a.id, job["stage"]))
+    v = read_verdict(job_file(d, job, "ux-design.md"), "ux-design")
+    if v == "OPEN QUESTIONS":
+        raise Fail(2, "ux-design.md has OPEN QUESTIONS")
+    job["uxDesignApproval"] = {
+        "spec": file_hash(job_file(d, job, "spec.md")),
+        "ux-design": file_hash(job_file(d, job, "ux-design.md")),
+        "round": job.get("uxDesignRound", 0), "verdict": v, "at": now(),
+        "artifactVersion": (job.get("uxDesignArtifact") or {}).get("version", "")}
+    touch(job)
+    save(d, board)
+    event(d, "ux-design-approve", a.id, round=job.get("uxDesignRound", 0), verdict=v)
+    print("%s: UX design round %d approved (pinned to spec.md + ux-design.md)" % (
+        a.id, job.get("uxDesignRound", 0)))
+
+
+def cmd_design_waive(a, d):
+    """A human decided this job ships without a design: the only way to relax uxDesignNeed."""
+    board = load(d)
+    job = find(board, a.id)
+    if not a.reason:
+        raise Fail(2, "ux-design-waive needs --reason: it skips the UX design gate")
+    job["uxDesignNeed"], job["uxDesignApproval"] = "waived", None
+    touch(job)
+    save(d, board)
+    event(d, "ux-design-waive", a.id, reason=a.reason)
+    print("%s: UX design waived (%s)" % (a.id, a.reason))
+
+
+def cmd_design_artifact(a, d):
+    """Bind a ticket (or the repo's UX design system) to its one Claude artifact, by slug.
+
+    A binding never moves silently: a different slug needs --rebind <reason>, and one slug is
+    never bound to two owners — so a ticket can't publish over another ticket's design."""
+    board = load(d)
+    if not SLUG_RE.match(a.slug):
+        raise Fail(1, "slug must be an artifact UUID, got %r" % a.slug)
+    if not re.match(r"^https://", a.url or ""):
+        raise Fail(1, "url must be https://…")
+    if a.id == "ux-design-system":
+        holder, owner = board, "ux-design-system"
+        key = "uxDesignSystemArtifact"
+    else:
+        holder, owner = find(board, a.id), a.id
+        key = "uxDesignArtifact"
+    others = [("ux-design-system", board.get("uxDesignSystemArtifact"))] + [
+        (j["id"], j.get("uxDesignArtifact")) for j in board["jobs"]]
+    for oid, art in others:
+        if oid != owner and art and art.get("slug") == a.slug:
+            raise Fail(2, "artifact %s is bound to %s, not %s" % (a.slug, oid, owner))
+    cur = holder.get(key) or {}
+    if cur.get("slug") and cur["slug"] != a.slug and not a.rebind:
+        raise Fail(2, "%s is bound to artifact %s; a new slug needs --rebind <reason>" % (
+            owner, cur["slug"]))
+    holder[key] = {"slug": a.slug, "url": a.url, "version": a.version, "at": now()}
+    if holder is not board:
+        touch(holder)
+    save(d, board)
+    event(d, "ux-design-artifact", None if owner == "ux-design-system" else owner, owner=owner,
+          slug=a.slug, version=a.version, rebind=a.rebind or "")
+    print("%s: artifact %s version %s" % (owner, a.slug, a.version))
+
+
+def cmd_design_peers(a, d):
+    """Jobs sharing a screen with this one, and their design state: designers read the approved ones."""
+    board = load(d)
+    job = find(board, a.id)
+    for o in board["jobs"]:
+        shared = [] if o is job else overlap(job, o)
+        if not shared:
+            continue
+        state = "approved" if o.get("uxDesignApproval") else (
+            "in-flight" if o["stage"] in DESIGN_OPEN else "none")
+        print("\t".join([o["id"], o["stage"], state, ",".join(shared),
+                         job_file(d, o, "ux-design.md")]))
 
 
 def cmd_repin(a, d):
@@ -479,6 +670,10 @@ def readiness(board, max_parallel):
             elif open_blockers:
                 action, base = "stack", open_blockers[0]["branch"]
                 reason = "blocker %s approved, not merged" % open_blockers[0]["id"]
+        if action != "wait":
+            err = design_blocker(j, board, DESIGN_OPEN)
+            if err:
+                action, reason = "wait", err
         if action != "wait":
             if board.get("halt"):
                 action, reason = "wait", "halted: %s" % board["halt"]
@@ -588,6 +783,8 @@ def cmd_validate(a, d):
         if j.get("round", 0) != len(j.get("rounds") or []):
             problems.append("%s: round %s but %d round records" % (
                 jid, j.get("round"), len(j.get("rounds") or [])))
+        if j.get("uxDesignNeed", "") not in DESIGN_NEED:
+            problems.append("%s: unknown uxDesignNeed %r" % (jid, j.get("uxDesignNeed")))
         if j.get("stage") == "pr-open" and not j.get("approvedSha"):
             problems.append("%s: pr-open without an approved sha" % jid)
     ids = seen
@@ -747,7 +944,16 @@ def cmd_metrics(a, d):
                     continue
                 m = jobs.setdefault(jid, {"id": jid, "started": "", "merged": "", "rounds": 0,
                                           "escalations": 0, "ciFailed": 0, "flaky": 0,
-                                          "uxChanges": 0, "reasons": []})
+                                          "uxChanges": 0, "reasons": [], "uxDesignWaitMin": 0,
+                                          "uxDesignReviews": 0, "_reviewSince": ""})
+                if e["event"] in ("transition", "rework"):
+                    if e.get("dst") == "ux-design-review":
+                        m["_reviewSince"] = e["ts"]
+                        m["uxDesignReviews"] += 1
+                    elif e.get("src") == "ux-design-review" and m["_reviewSince"]:
+                        m["uxDesignWaitMin"] += int((parse_ts(e["ts"]) - parse_ts(m["_reviewSince"]))
+                                                  .total_seconds() // 60)
+                        m["_reviewSince"] = ""
                 if e["event"] == "transition":
                     if e.get("src") == "blocked" and not m["started"]:
                         m["started"] = e["ts"]
@@ -767,11 +973,14 @@ def cmd_metrics(a, d):
                         m["uxChanges"] += 1
     rows = sorted(jobs.values(), key=lambda m: m["started"] or "~")
     for m in rows:
-        m["cycleMin"] = None
+        m.pop("_reviewSince", None)
+        m["cycleMin"] = m["activeCycleMin"] = None
         if m["started"] and m["merged"]:
             m["cycleMin"] = int((parse_ts(m["merged"]) - parse_ts(m["started"])).total_seconds() // 60)
+            m["activeCycleMin"] = m["cycleMin"] - m["uxDesignWaitMin"]  # minus waiting on a human
     merged = [m for m in rows if m["merged"]]
     started = [m for m in rows if m["started"]]
+    waited = [m for m in rows if m["uxDesignReviews"]]
     summary = {
         "generated": now(), "started": len(started), "merged": len(merged),
         "avgRounds": round(sum(m["rounds"] for m in merged) / float(len(merged)), 2) if merged else None,
@@ -781,6 +990,8 @@ def cmd_metrics(a, d):
         "escalationRate": round(sum(1 for m in started if m["escalations"]) / float(len(started)), 2)
         if started else None,
         "ciFailures": sum(m["ciFailed"] for m in rows), "flaky": sum(m["flaky"] for m in rows),
+        "avgUxDesignWaitMin": int(sum(m["uxDesignWaitMin"] for m in waited) / len(waited))
+        if waited else None,
     }
     with open(os.path.join(d, "metrics.json"), "w", encoding="utf-8") as f:
         json.dump({"summary": summary, "jobs": rows}, f, indent=2)
@@ -859,6 +1070,27 @@ def build_parser():
     s = sub.add_parser("rework", help="human rework: back to build, round budget reset")
     s.add_argument("id")
     s.set_defaults(fn=cmd_rework)
+
+    s = sub.add_parser("ux-design-approve", help="human approved the design (pinned to spec + design)")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_design_approve)
+
+    s = sub.add_parser("ux-design-waive", help="human: ship this job without a design")
+    s.add_argument("id")
+    s.add_argument("--reason")
+    s.set_defaults(fn=cmd_design_waive)
+
+    s = sub.add_parser("ux-design-artifact", help="bind a job (or ux-design-system) to its Claude artifact")
+    s.add_argument("id", help="job id, or ux-design-system for the repo's UX design system")
+    s.add_argument("--slug", required=True)
+    s.add_argument("--url", required=True)
+    s.add_argument("--version", required=True)
+    s.add_argument("--rebind", help="reason for binding a different artifact")
+    s.set_defaults(fn=cmd_design_artifact)
+
+    s = sub.add_parser("ux-design-peers", help="jobs sharing a screen with this one + design state")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_design_peers)
 
     s = sub.add_parser("repin", help="restack with unchanged patch-id: move the approval pin")
     s.add_argument("id")

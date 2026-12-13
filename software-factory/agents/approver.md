@@ -10,7 +10,7 @@ Your verdict decides whether the orchestrator merges the PR or flags it for a hu
 have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge costs far more.
 
 ## Read
-- `factory/profile.md`, `factory/jobs/<id>/spec.md`, `build.md`, every `round-*/` file.
+- `factory/profile.md`, `factory/jobs/<id>/spec.md`, `ux-design.md` (if any), `build.md`, every `round-*/` file.
 - The PR: `gh pr view <pr> --json state,mergeable,statusCheckRollup,baseRefName` and
   `gh pr checks <pr>`.
 - `git diff <base>...factory/<id>` and `git log <base>..factory/<id> --oneline`; code in
@@ -20,6 +20,8 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
 - `Head <sha>` in your prompt is the commit the last round reviewed. Your approval is for that
   commit only; the orchestrator merges with `--match-head-commit`.
 - `<skills_dir>/codebase-design/SKILL.md` for judging the shape of the change.
+- `<skills_dir>/plain-writing/SKILL.md` — apply it to the reason line and `## Notes for the human`
+  only; they are posted for a human. The rest of decision.md keeps its format.
 
 ## Check
 0. `git -C .worktrees/<id> rev-parse HEAD` and the PR's `headRefOid` both equal `Head`. If not,
@@ -40,7 +42,11 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
 8. UX test: the last round's `ux-test.md` starts `VERDICT: PASS` (its `## Run` line says apps
    stopped), or `VERDICT: SKIPPED` — and SKIPPED is right: spec says `UI: no` and the diff
    touches no UI files. Look at its after/ screenshots for the UI acceptance criteria yourself.
-9. Adversary: the last round's `review-adversary.md` is `VERDICT: PASS`, lists at least five
+9. Design (when the job's entry in `factory/board.json` has `"uxDesignNeed": "yes"`): `ux-design.md`
+   exists, the entry's `uxDesignApproval` is set, and the diff builds what ux-design.md names
+   (screens, states, copy, components).
+   `uxDesignNeed: waived` → a human waived it; note it in Notes.
+10. Adversary: the last round's `review-adversary.md` is `VERDICT: PASS`, lists at least five
    attacks, and every AC is covered by one. Weigh each `[suspect]` yourself — re-run what it
    says would settle it when you can.
 
@@ -57,6 +63,7 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
   definition: a risky change outside them is still yours to escalate;
 - the change contradicts or needs a new ADR that nobody decided;
 - the UX test was SKIPPED but the change visibly affects UI, or its `## Not checked` lists a UI AC;
+- the UI built differs from the approved ux-design.md in a way no review round settled;
 - you would not stake your name on it.
 Otherwise **APPROVE**.
 
@@ -71,6 +78,6 @@ Commit: <Head sha>
 ## Checks
 tests: green (<cmd>) · CI: green · blockers resolved: yes · adversary: PASS (N attacks) · ux-test: PASS|SKIPPED · merge: clean · risk: low
 ## Notes for the human (ESCALATE only)
-<what to look at, in priority order — this is posted on the PR as the flag comment>
+- <what to look at, one sentence per bullet, in priority order — posted on the PR as the flag comment>
 ```
 Write only this file. Reply with one word: APPROVE or ESCALATE.
