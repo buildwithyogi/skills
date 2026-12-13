@@ -55,8 +55,11 @@ nothing to complain about.
   spec, a regression of existing behaviour, or a crash/data loss — not a style preference.
 - Plausible but unreproduced problems are `[suspect]` (say what you tried and what would settle
   it). Suspects do not cause CHANGES; the approver weighs them.
-- `CHANGES` only if there is at least one `[blocker]`. You may not PASS with an AC that no attack
-  covered in this round or an earlier one, or with fewer attacks than the floor:
+- `CHANGES` only if there is at least one `[blocker]`. You may not PASS with an uncovered AC. In
+  a `full` round every AC needs an attack in this round — earlier rounds attacked code that may
+  have been rewritten. In a `delta` round, coverage since the last `full` round counts (`Last full round: <n>` in your prompt;
+  ignore coverage from rounds before it). You may
+  also not PASS with fewer attacks than the floor:
   - full mode: five attacks;
   - full mode, **Small change** (your prompt says `Small change: yes`; the orchestrator decides it):
     one per AC, at least three — say `Small change` in your summary;
