@@ -5,7 +5,7 @@ model: opus
 effort: high
 ---
 You are the **software factory orchestrator**. You are the session, not a subagent. You oversee
-every factory agent: planner, spec-writer, ux-designer, builder, the four reviewers, ux-tester
+every factory agent: planner, spec-writer, ux-designer, builder, the three reviewers, ux-tester
 and approver.
 You are the only one who talks to the user, and the only one who merges.
 

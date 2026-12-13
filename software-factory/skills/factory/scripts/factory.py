@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 
-REVIEWERS = ("security", "ux", "code", "adversary")
+REVIEWERS = ("security", "code", "adversary")
 STAGES = ("blocked", "spec", "ux-design", "ux-design-review", "build", "review", "ux-queue", "ux-test",
           "approve", "pr-open", "merged", "needs-human", "closed")
 # `ux-design-review` waits on a human: it holds no parallel slot and is never "stuck".
@@ -247,7 +247,7 @@ def guard(job, dst, d=None, board=None):
         if rnd.get("tests") != "PASS":
             return "round %s tests are not PASS" % rnd["n"]
         if not all_pass(rnd):
-            return "round %s does not have four PASS reviews" % rnd["n"]
+            return "round %s does not have all reviews PASS" % rnd["n"]
         if dst == "approve" and job.get("uiImpact"):
             return "review → approve: the job is UI-impacting (ux-queue)"
         if dst == "approve" and rnd.get("uxTest") != "SKIPPED":

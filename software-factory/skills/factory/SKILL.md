@@ -35,7 +35,7 @@ Arguments: `$ARGUMENTS`
  │              (/factory ux-design-approve | ux-design-rework ───────┘)   │
  │              ─► builder ─► opens PR (never merges)                │
  │              ─► you run the tests once (red → back to builder)    │
- │              ─► security · ux · code · adversary in parallel      │
+ │              ─► security · code · adversary in parallel           │
  │                 (round 1 full; later rounds review the fix diff)  │
  │              ─► any CHANGES: resume builder (max 3 rounds) ─┐    │
  │              ─► all PASS + UI-impacting: ux-tester (one at a  │    │
@@ -65,7 +65,7 @@ Readiness of a ticket (blockers come from the issue's native "blocked by" links)
 `F ready` applies this table (and `max_parallel`, and the halt) — do what it prints.
 
 Agents ship in this plugin and are namespaced `software-factory:<name>` — `planner`,
-`spec-writer`, `ux-designer`, `builder`, `reviewer-security`, `reviewer-ux`, `reviewer-code`,
+`spec-writer`, `ux-designer`, `builder`, `reviewer-security`, `reviewer-code`,
 `reviewer-adversary`, `ux-tester`, `approver`. Plugin root: `${CLAUDE_PLUGIN_ROOT}`; templates in
 `${CLAUDE_PLUGIN_ROOT}/skills/factory/templates/`; the skills the agents follow (including
 `grilling` and `grill-with-docs`, which **you** follow) are in `${CLAUDE_SKILL_DIR}/library/`.
@@ -152,7 +152,8 @@ factory/jobs/<id>/ux-design-system.md    ux-designer: proposed UX design system 
 factory/jobs/<id>/ux-design/             ux-designer: shots/, issue-comment.md, round-<D>/ history; you: feedback-<D>.md
 factory/jobs/<id>/build.md            builder
 factory/jobs/<id>/round-N/tests.txt                         you: the round's test run (cmd, sha, exit code, output tail)
-factory/jobs/<id>/round-N/review-{security,ux,code,adversary}.md      reviewers
+factory/jobs/<id>/round-N/{diff.patch,diffstat.txt,files.txt,log.txt,fix-diff.patch}  you: the change at the round's sha
+factory/jobs/<id>/round-N/review-{security,code,adversary}.md         reviewers
 factory/jobs/<id>/round-N/adversary/                        reviewer-adversary: throwaway repro scripts
 factory/jobs/<id>/round-N/ux-test.md                        ux-tester (you write it only for SKIPPED)
 factory/jobs/<id>/round-N/evidence/                         ux-tester: before/ after/ video/ traces, pr-comment.md
@@ -189,9 +190,9 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
   // board level: "uxDesignSystemArtifact": { … same shape … } — the repo's one ux-design-system artifact
   "round": 2, "roundBase": 0,              // roundBase: round count at the last human rework
   "sha": "<head the current round reviews>", "approvedSha": "",
-  "reviews": { "security": "CHANGES", "ux": "pending", "code": "PASS", "adversary": "CHANGES" },
+  "reviews": { "security": "CHANGES", "code": "PASS", "adversary": "CHANGES" },
   "rounds": [ { "n": 1, "sha": "…", "prevSha": "", "mode": "full", "tests": "PASS",
-                "reviews": { "security": "PASS", "ux": "PASS", "code": "PASS", "adversary": "PASS" },
+                "reviews": { "security": "PASS", "code": "PASS", "adversary": "PASS" },
                 "uxTest": "CHANGES" } ],   // uxTest: queued | running | PASS | CHANGES | SKIPPED | BLOCKED (absent = not reached)
                            // also per round: ci: PASS | FAILED | flaky | none, ciReason, ciRerun: "<sha>"
   "uiImpact": true, "uxQueuedAt": "",
@@ -250,7 +251,7 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    test: <cmd, or "undecided">
    lint: <cmd or none>
    has_ui: <yes|no|undecided>
-   ux_design_system: <paths/URLs of the UX design system, or none>   # read by ux-designer, builder, reviewer-ux
+   ux_design_system: <paths/URLs of the UX design system, or none>   # read by ux-designer, builder, reviewer-code
    max_parallel: 3
    main_protected: <yes|no>
    no_ci: <human|allow>             # what a PR with no checks needs: a human approve, or nothing
@@ -500,20 +501,30 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       `F round-set <id> tests=PASS|FAILED`. Red → no reviewers: `F transition <id> build`,
       `SendMessage` `builder-<id>`: `Round N: tests are red at <sha> — factory/jobs/<id>/round-N/tests.txt. Fix, commit, push, update build.md ("Round N fixes").`
       Then round N+1. (Reviewers read tests.txt instead of each running the suite in the same tree.)
-   3. *Adversary workspace.* `git worktree add --detach .worktrees/<id>-adv $SHA` — the adversary
+   3. *Inputs, once, and adversary workspace.* Write the change into the round folder so no reviewer
+      recomputes it; line 1 of each file is `head <sha>`, the rest is the command's output:
+      `diff.patch` = `git diff <base>...$SHA`, `diffstat.txt` = `git diff --stat <base>...$SHA`
+      with line 2 `small-change: yes|no` (below),
+      `files.txt` = `git diff --name-only <base>...$SHA`, `log.txt` = `git log --reverse --stat
+      <base>..$SHA`, and in delta mode `fix-diff.patch` = `git diff <prevSha>..$SHA`.
+      **Small change** (full mode only; always `no` in delta): from `git diff --numstat <base>...$SHA`,
+      added + deleted lines sum to under 30, no binary row (`-`), no rename row (` => `), and spec.md's
+      `## Acceptance Criteria` has at most 2 criteria. It lowers the adversary's attack floor.
+      Then `git worktree add --detach .worktrees/<id>-adv $SHA` — the adversary
       executes code there, so its runs never collide with anyone else's. Remove it
       (`git worktree remove --force .worktrees/<id>-adv`) when the round's reviews are all in.
-   4. *Review.* Spawn **all four reviewers in one message**, each with:
+   4. *Review.* Spawn **all three reviewers (`reviewer-security`, `reviewer-code`,
+      `reviewer-adversary`) in one message**, each with:
       `Job <id>. Branch factory/<id>, worktree .worktrees/<id>, Base branch <base>. Round folder factory/jobs/<id>/round-N/. Mode: <full|delta>. Head <sha>. Previous round head <prevSha|none>. Tests: round-N/tests.txt. Write your review there.`
-      (adversary: also `Attack worktree .worktrees/<id>-adv.`)
+      (adversary: also `Attack worktree .worktrees/<id>-adv. Small change: <yes|no>.`)
       As each returns, `F review <id> <reviewer> --file factory/jobs/<id>/round-N/review-<reviewer>.md`.
-      **WAIT FOR ALL four** — never message the builder mid-round. Exit 4 (missing file or a first
+      **WAIT FOR ALL three** — never message the builder mid-round. Exit 4 (missing file or a first
       line that isn't `VERDICT: PASS`/`VERDICT: CHANGES`) → re-spawn just that reviewer once; still
       bad → `F review <id> <reviewer> --verdict CHANGES`.
       The adversary is the reviewer that tries to *break* the change: it reads only spec.md and the
       diff (never build.md or the other reviews), and every blocker it raises carries a repro command.
    5. *Publish.* One PR comment per round starting `<!-- factory:round-N -->`: head sha, mode,
-      tests, the four verdicts with their one-line summaries, and every `[blocker]` line. This is
+      tests, the three verdicts with their one-line summaries, and every `[blocker]` line. This is
       the durable record of the round — the review files themselves stay local.
    6. *Route.*
       - Any CHANGES → `F transition <id> build`, `SendMessage` `builder-<id>`:
@@ -522,7 +533,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
         plus "read build.md for your previous work".) Then **Base moved** for its dependents, then
         review round N+1 (`F round-start` refusing with exit 3 → **flag** "reviews still CHANGES
         after N rounds").
-      - All four PASS → **UX test**.
+      - All three PASS → **UX test**.
 
    **Base moved** (`base_moved(job)` — run whenever a job that others are stacked on gets a new
    tip: a review/UX/CI/conflict fix, a rework, a restack). For each line of `F dependents <id>`,
@@ -534,7 +545,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
      (fresh builder if it can't be resumed); its next review round is `--mode full`. This does
      not reset its round budget (it is not a human rework).
 
-   **UX test** (round N, after all four reviews PASS; the PR is open and review-clean).
+   **UX test** (round N, after all three reviews PASS; the PR is open and review-clean).
    1. *UI-impact?* `uiImpact` is true when spec.md says `UI: yes`, **or**
       `git diff --name-only <base>...factory/<id> -- <each ui_globs and ui_global entry as ':(glob)<g>'>`
       prints anything. `has_ui: no` and spec `UI: no` → false. Not impacting → write
@@ -577,7 +588,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       - `PASS` → **Approve**.
       - `CHANGES` and rounds left (`F show <id>` → `roundsLeft` > 0) → `F transition <id> build`, `SendMessage` `builder-<id>`:
         `Round N UX test failed: factory/jobs/<id>/round-N/ux-test.md (screenshots in round-N/evidence/). Fix every [blocker], re-run tests, commit, push, update build.md ("Round N fixes").`
-        Then **Base moved**, **Review round N+1** (all four reviewers, delta mode), then UX test again.
+        Then **Base moved**, **Review round N+1** (all three reviewers, delta mode), then UX test again.
       - `CHANGES` and no rounds left → **flag** "UX test still CHANGES after N rounds".
       - `BLOCKED`, missing file, or anything else → re-spawn once only if the file is missing;
         otherwise **flag** "UX test blocked: <reason>" (an untested UI change never merges silently).
@@ -639,7 +650,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
         keeps conflicting (`> 2`) means the base is churning under it or tickets overlap — re-plan,
         don't loop.
 
-   **Approve.** All four PASS and `uxTest` is `PASS` or `SKIPPED` → `F transition <id> approve`;
+   **Approve.** All three PASS and `uxTest` is `PASS` or `SKIPPED` → `F transition <id> approve`;
    run the **CI gate** and continue only when it passes (the approver must never be the one to
    find red CI).
    *Risk paths (deterministic, before the approver):* `F diff-match --key risk_globs --base <base>

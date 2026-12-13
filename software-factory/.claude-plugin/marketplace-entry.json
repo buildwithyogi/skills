@@ -1,4 +1,4 @@
 {
   "category": "Engineering",
-  "description": "A hands-off software factory: role agents take a feature from spec to merged branch (spec → UX design approved by you, for UI tickets → build → 4 parallel reviews → UX test → approve), using bundled engineering skills, with a live dashboard."
+  "description": "A hands-off software factory: role agents take a feature from spec to merged branch (spec → UX design approved by you, for UI tickets → build → 3 parallel reviews → UX test → approve), using bundled engineering skills, with a live dashboard."
 }

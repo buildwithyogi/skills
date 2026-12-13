@@ -142,7 +142,7 @@ const STAGES = [
   ["pr-open", "PR open", "ship"], ["merged", "Merged", "ship"], ["needs-human", "Needs human", "human"], ["closed", "Closed", "done"],
 ];
 const HUMAN = ["needs-human", "ux-design-review"];
-const REVIEWERS = ["security", "ux", "code", "adversary"];
+const REVIEWERS = ["security", "code", "adversary"];
 let board = { jobs: [] }, metrics = null, openId = null, openFile = null, lastJson = "";
 let query = "", showEmpty = localStorage.getItem("factory.showEmpty") === "1";
 const override = new Map(); // stage -> true (collapsed) / false (open), set by the user

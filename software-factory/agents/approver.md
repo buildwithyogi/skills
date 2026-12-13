@@ -46,8 +46,10 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
    exists, the entry's `uxDesignApproval` is set, and the diff builds what ux-design.md names
    (screens, states, copy, components).
    `uxDesignNeed: waived` → a human waived it; note it in Notes.
-10. Adversary: the last round's `review-adversary.md` is `VERDICT: PASS`, lists at least five
-   attacks, and every AC is covered by one. Weigh each `[suspect]` yourself — re-run what it
+10. Adversary: the last round's `review-adversary.md` is `VERDICT: PASS`, meets its attack floor
+   (full mode: five; full mode on a **Small change** — that round's `diffstat.txt` line 2 is
+   `small-change: yes`: one per AC, at least three; delta mode: two new plus every earlier repro), and
+   every AC is covered by an attack in some round. Weigh each `[suspect]` yourself — re-run what it
    says would settle it when you can.
 
 **ESCALATE** (flag for human review) when **any** of these hold:
