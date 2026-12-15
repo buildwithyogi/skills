@@ -273,6 +273,7 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    ui_global: <files whose change can affect every screen, e.g. package.json, vite.config.*, tailwind.config.*, src/index.css, src/main.tsx>
    dev_start: <cmd run in the worktree root to serve the app, e.g. npm run dev -- --port 5173 --strictPort>
    dev_stop: <cmd or none>          # e.g. docker compose down; the process group is always killed too
+   dev_cleanup: <cmd or none>       # run from repo root with the job id appended, once the job is merged or closed; e.g. remove the job's Docker images
    dev_url: <base URL, e.g. http://localhost:5173>
    dev_ready: <URL that answers when the app is up, default dev_url>
    dev_port: <port>
@@ -384,7 +385,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
 1. **Sync.** Read GitHub: for each non-merged job, `gh issue view`, `gh pr view` (state, checks,
    base, `headRefOid`) and the issue's blocked-by links. A PR a human merged → `F transition <id>
    merged --external`; closed unmerged → `closed --external` (its dependents wait; say so in the
-   report). Run `git fetch origin` and `git -C <main checkout> pull --ff-only`.
+   report). Either way, run `<dev_cleanup> <id>` if set. Run `git fetch origin` and `git -C <main checkout> pull --ff-only`.
    **Andon cord.** `gh api repos/<repo>/commits/main/check-runs --jq '.check_runs[] |
    select(.conclusion=="failure" or .conclusion=="timed_out") | .name'`: any → `F halt set "main is
    red: <checks>"` and tell the user; none and a halt is set → `F halt clear`. While halted nothing
@@ -717,7 +718,8 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
      exactly the command it prints. `merge-check` refuses (head moved since approval, halt, risk,
      no CI, a security blocker in some round, an invalid UX design approval) → act on its reason: head moved → **Review round N+1**; halt → stay `pr-open`;
      otherwise **flag**. GitHub refuses the merge → **flag**.
-   - Merged: `F transition <id> merged`; `git worktree remove .worktrees/<id>`; ensure the issue is closed
+   - Merged: `F transition <id> merged`; `git worktree remove .worktrees/<id>`; `<dev_cleanup> <id>`
+     if set (a failure is reported, not a blocker); ensure the issue is closed
      (`gh issue close <N> --comment "merged in #<pr>"` if GitHub didn't auto-close it); `git -C <main> pull
      --ff-only`; tick the ticket in the epic's task list (`gh issue edit <epic> --body-file …`). If `stack: undecided` was resolved by this job, re-run setup.
      A `uxDesignSystem` job merged → set `ux_design_system: docs/ux-design-system.md` (plus its token
