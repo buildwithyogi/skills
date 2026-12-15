@@ -143,6 +143,7 @@ Builders work in git worktrees (`.worktrees/<id>`, branch `factory/<id>`) and op
 
 UX testing needs, for UI repos: Node (Playwright is installed into `factory/.ux-tools/` by setup),
 the dev-server fields setup writes to `profile.md` (`dev_start`, `dev_url`, `dev_port`, …; optional
+`dev_cleanup` runs with the job id after a job merges or closes, e.g. to remove its Docker images; optional
 `baseline_url` for the "before" app: a remote URL is used as-is, a local one is rebuilt from the latest base branch by `baseline_start`, e.g. via docker compose), and
 `gh` ≥ 2.99 for inline evidence (`gh pr comment --attach`; older gh falls back to an orphan
 `factory-evidence` branch). Login credentials come only from env vars named in `ux_login`.
