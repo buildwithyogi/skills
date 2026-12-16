@@ -34,6 +34,7 @@ Arguments: `$ARGUMENTS`
  │              mockup on the issue ─► YOU approve the design ◄─┐   │
  │              (/factory ux-design-approve | ux-design-rework ───────┘)   │
  │              ─► builder ─► opens PR (never merges)                │
+ │              ─► CI on the PR head first (red → builder, no round) │
  │              ─► you run the tests once (red → back to builder)    │
  │              ─► security · code · adversary in parallel           │
  │                 (round 1 full; later rounds review the fix diff)  │
@@ -70,8 +71,11 @@ Agents ship in this plugin and are namespaced `software-factory:<name>` — `pla
 `${CLAUDE_PLUGIN_ROOT}/skills/factory/templates/`; the skills the agents follow (including
 `grilling` and `grill-with-docs`, which **you** follow) are in `${CLAUDE_SKILL_DIR}/library/`.
 
-`MAX_ROUNDS = 3` review rounds (red tests, a ux-test CHANGES or a CI failure sent to the builder
+`MAX_ROUNDS = 3` review rounds (red tests or a ux-test CHANGES sent to the builder
 uses up its round like a review CHANGES; `F round-start` exits 3 when the budget is spent → flag).
+A CI failure found before the round opens uses no round: it has its own budget, `MAX_CI_FIXES = 3`
+per round (`F ci` exits 3 when it is spent → flag). A CI failure found after review (Approve,
+Merge) still needs round N+1 for its fix.
 `max_parallel` comes from `factory/profile.md` (default 3).
 
 ## The state script (`F`)
@@ -79,7 +83,7 @@ uses up its round like a review CHANGES; `F round-start` exits 3 when the budget
 `F` = `python3 "${CLAUDE_SKILL_DIR}/scripts/factory.py"`, run from the main checkout. It is the
 only writer of `board.json`, validates every move, and appends each one to
 `factory/events.jsonl` (audit trail, metrics). Non-zero exit = refused; read the message.
-**Free text in an argument** (a note, `ciReason=`, a reason copied from an agent's file or a CI
+**Free text in an argument** (a note, `--reason=`, a reason copied from an agent's file or a CI
 log) is data that came from the PR, never shell: pass it in single quotes, with every `'`,
 backtick, `$` and newline removed first. Never paste it inside double quotes.
 
@@ -90,7 +94,8 @@ backtick, `$` and newline removed first. Never paste it inside double quotes.
 | `F transition <id> <stage> [--note …] [--external]` | move a job; `needs-human` needs `--note`; `--external` = a human merged/closed it on GitHub |
 | `F round-start <id> --sha <PR head> [--mode full]` | open review round N+1 pinned to a commit (stage → `review`); prints `full` or `delta` |
 | `F review <id> <reviewer> --file <review file>` | record a verdict from the file's first line (exit 4 = unreadable) |
-| `F round-set <id> tests=PASS\|FAILED uxTest=… ci=PASS\|FAILED\|flaky\|none ciReason=… ciRerun=<sha>` | current-round facts |
+| `F ci <id> --sha <PR head> PASS\|FAILED\|flaky\|none\|rerun [--reason='…']` | the CI gate's result at a commit. Before a round opens: `round-start` needs it green at its sha, and a `FAILED` counts as a CI fix (exit 3 = 3 used → flag). On the reviewed sha: the round's `ci` |
+| `F round-set <id> tests=PASS\|FAILED uxTest=…` | current-round facts |
 | `F set <id> pr=57 base=… uiImpact=true\|false risk=a,b note=…` | job fields |
 | `F set <id> uxDesignNeed=yes\|no screens=/a,/b uxDesignSystem=true` | design fields; `uxDesignNeed` only tightens (`""`→no/yes, no→yes) |
 | `F ux-design-approve <id>` | the human approved the design: pins it to the current spec.md + ux-design.md (stage stays `ux-design-review`) |
@@ -208,6 +213,8 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
   "uiImpact": true, "uxQueuedAt": "",
   "risk": [],          // changed files matching risk_globs → human approval required
   "noCi": false,       // PR has no checks → human approval required unless no_ci: allow
+  "headCi": { "sha": "<PR head>", "result": "PASS", "reason": "", "rerun": false },  // last CI gate result (F ci); round-start needs it green at its sha
+  "ciFixes": 0,        // CI failures before the current round opened (3 allowed, then flag)
   "decision": null,    // APPROVE | ESCALATE | null
   "humanApproved": false,
   "note": "", "updated": "2026-11-04T12:00:00Z"
@@ -498,15 +505,25 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
      `Design updated for your UX DESIGN GAP: re-read ux-design.md and continue.` A second UX-DESIGN-GAP on the
      same point → flag.
 
-   **Review round N** (start N=1).
-   1. *Pin.* `SHA=$(git -C .worktrees/<id> rev-parse HEAD)`; it must equal the PR's `headRefOid`
-      (unpushed work → tell the builder to push). `F round-start <id> --sha $SHA` — it prints the
-      mode: **full** (round 1, and the first round after a rework, restack or rebase) or **delta**
-      (the fix diff `<prevSha>..<sha>` only). Exit 3 → **flag** "review rounds exhausted".
-      `mkdir -p factory/jobs/<id>/round-N`.
+   **Review round N** (start N=1; until `F round-start` opens it, N = the job's `round` + 1).
+   1. *Pin, then CI first.* `SHA=$(git -C .worktrees/<id> rev-parse HEAD)`; it must equal the PR's
+      `headRefOid` (unpushed work → tell the builder to push). `mkdir -p factory/jobs/<id>/round-N`.
+      No rounds left (`F show <id>` → `roundsLeft` 0) → **flag** now ("review rounds exhausted", or
+      the reason the step that sent you here gives) — do not wait for CI.
       *Conflicts first* (cheaper than a round of reviewers on code that can't merge):
       `git fetch origin && F conflicts <id> --base origin/<base> --head factory/<id>` — exit 11/12
       → the **CI gate**'s conflict path (step 5) instead of the steps below.
+      Job in `approve` or `pr-open` (its head moved after review, or a restack changed the patch)
+      → `F transition <id> build` and remove `factory-approved` first: that approval was for
+      another commit, and the pre-round paths below assume `build`.
+      *Then the **CI gate** at `$SHA`, before the round opens:* reviewers never start on a red
+      head, and a CI failure fixed here uses no review round. Pending → the job waits in `build`
+      (other jobs keep moving). Failing → the gate sends it to the builder; start this step again
+      at the new head, same N.
+      Gate passed → `F round-start <id> --sha $SHA` (it refuses, exit 2, without a green `F ci` at
+      `$SHA`) — it prints the
+      mode: **full** (round 1, and the first round after a rework, restack or rebase) or **delta**
+      (the fix diff `<prevSha>..<sha>` only). Exit 3 → **flag** "review rounds exhausted".
    2. *Tests, once.* Run the profile's `test` command in `.worktrees/<id>` yourself and write
       `round-N/tests.txt`: the command, `sha`, `exit: <code>`, last ~40 lines of output.
       `F round-set <id> tests=PASS|FAILED`. Red → no reviewers: `F transition <id> build`,
@@ -606,25 +623,34 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       - `BLOCKED`, missing file, or anything else → re-spawn once only if the file is missing;
         otherwise **flag** "UX test blocked: <reason>" (an untested UI change never merges silently).
 
-   **CI gate** (`ci_gate(job)`, run before **Approve** and again in **Merge**). CI failures go
-   back to the builder like a review CHANGES — a human only sees the ones code can't fix.
+   **CI gate** (`ci_gate(job)`, run in step 1 of every **Review round** — before the round opens —
+   and again in **Approve** and **Merge**, where the reviewed head is normally still green and the
+   gate catches a base that moved). CI failures go back to the builder — a human only sees the
+   ones code can't fix. Record every result with `F ci <id> --sha <headRefOid> <result>`: before
+   the round opens it uses no review round (it counts against `MAX_CI_FIXES`); on the sha the
+   current round reviews it becomes that round's `ci`. `round-N/` below is the round the job is
+   in, or the one about to open.
    1. `gh pr checks <pr>` and `gh pr view <pr> --json mergeable,headRefOid`. `headRefOid` must be
-      the round's `sha` (it moved → new commits: back to **Review round N+1**).
+      `$SHA` (before the round) or the round's `sha` (after review) — it moved → new commits: back
+      to step 1 of the **Review round**.
       `mergeable` is `UNKNOWN` (GitHub has not computed it yet — it is not a conflict) → run
       `sleep 5` and the `gh pr view` once more in this pass (GitHub usually answers in seconds).
       Still `UNKNOWN` → stay in the current stage and re-check next pass, whatever the checks say
       and even with no checks configured; still `UNKNOWN` after 30 min → **flag**
       "PR mergeability unknown > 30 min".
-      **No checks configured** → `F round-set <id> ci=none`: with `no_ci: allow` pass (the approver
+      **No checks configured** → `F ci <id> --sha <sha> none`: with `no_ci: allow` pass (the approver
       notes it); with `no_ci: human` the gate passes but the job cannot merge unattended — after
       the approver decides, **flag** "no CI on this PR — human approval required".
       Pending → stay in the current stage and re-check next pass (flag "CI pending > 30 min" past
-      that). All green and `MERGEABLE` → `F round-set <id> ci=PASS`, pass.
+      that). All green and `MERGEABLE` → `F ci <id> --sha <sha> PASS`, pass.
    2. *Failing — find out why first.* For each failing check read `gh run view <run-id>
-      --log-failed` and write `factory/jobs/<id>/round-N/ci.md` (overwrite on a later failure in
-      the same round):
+      --log-failed` and **append** one block to `factory/jobs/<id>/round-N/ci.md` — never
+      overwrite it: several failures can land in one round folder (up to 3 before the round opens,
+      one after review), and the approver checks how each was fixed. Blocks are separated by a
+      `---` line; the newest is last:
       ```
       CI: FAILED
+      sha: <the failing head>
       <one-line reason: which check failed and why, e.g. "test: tags.spec.ts expects 200, got 500 on empty list">
 
       ## Failing checks
@@ -639,30 +665,38 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       change to `.github/` or other CI config would fix it; `infra` = runner, network, outage, a
       missing service, a timeout with no failing assertion; `permissions` = missing secret, token
       or access.
-   3. *Re-run only what a re-run can fix.* Category `infra` and this head SHA was not re-run yet →
-      `gh run rerun <run-id> --failed`, `F round-set <id> ciRerun=<sha>`, re-check next pass. Green
-      on the re-run → `F round-set <id> ci=flaky`, pass. A deterministic failure (`code`/`test`/
+   3. *Re-run only what a re-run can fix.* Category `infra` and this head SHA was not re-run yet
+      (`F show <id>` → `headCi.rerun` is not true at this sha) →
+      `gh run rerun <run-id> --failed`, `F ci <id> --sha <sha> rerun`, re-check next pass. Green
+      on the re-run → `F ci <id> --sha <sha> flaky`, pass. A deterministic failure (`code`/`test`/
       `lint`/`build`) is never re-run — it goes straight to the builder.
-      Otherwise `F round-set <id> ci=FAILED 'ciReason=<one-line reason>'`; board note =
-      `CI failed (<category>): <reason>`. Post ci.md (without the log excerpt) as one PR comment
+      Otherwise `F ci <id> --sha <sha> FAILED --reason='<one-line reason>'` (with the `=`: a reason
+      may start with a dash); board note =
+      `CI failed (<category>): <reason>`. Post this block (without the log excerpt) as one PR comment
       starting `<!-- factory:ci round-N -->`, so the PR itself says why it failed.
    4. *Route by category.*
-      - `code`/`test`/`lint`/`build` and rounds left → `F transition <id> build` (this clears an
-        earlier approval — new code needs a fresh one; remove `factory-approved`). `SendMessage` `builder-<id>`:
+      - `code`/`test`/`lint`/`build`, **before the round opens** → the job is already in `build`
+        and no round is used. `SendMessage` `builder-<id>`:
         `Round N CI failed on PR #<pr>: factory/jobs/<id>/round-N/ci.md (<category>: <one-line reason>). Fix the cause, re-run tests locally, commit, push, update build.md ("Round N CI fix").`
-        (Can't be resumed → fresh builder as in the review step.) Then **Base moved**, the
-        **Review round N+1**, UX test, CI gate, Approve.
-      - same categories and no rounds left → **flag** "CI still failing after N rounds (<category>): <reason>".
+        (Can't be resumed → fresh builder as in the review step.) Then **Base moved**, then
+        **Review round N** again from step 1 (same N). `F ci` exited 3 (`MAX_CI_FIXES` used) →
+        no message: **flag** "CI still failing after 3 fixes (<category>): <reason>".
+      - same categories, **after review** (Approve, Merge), and rounds left → `F transition <id> build`
+        (this clears an earlier approval — new code needs a fresh one; remove `factory-approved`),
+        the same message, **Base moved**, then **Review round N+1** (it starts with this gate),
+        UX test, Approve.
+      - same categories, after review, and no rounds left → **flag** "CI still failing after N rounds (<category>): <reason>".
       - `ci-config`, `permissions`, or `infra` still failing after its re-run → **flag** "CI failed
         (<category>): <reason>" — the builder must not edit CI config, and can't fix runners or secrets.
    5. *Conflicting* (`mergeable` is `CONFLICTING`, `F conflicts` exit 11/12, or a restack conflict).
       Unless the round's pre-check just ran it, run `git fetch origin && F conflicts <id> --base
-      origin/<base> --head factory/<id>` — once per conflict, since it counts them. Write ci.md with category `conflict`, the files it printed, and
+      origin/<base> --head factory/<id>` — once per conflict, since it counts them. Append a ci.md block with category `conflict`, the files it printed, and
       `git log --oneline <merge-base>..origin/<base> -- <files>` (the commits on the base that
       collided). Then by exit code:
       - 11 → route as `code` with the message
         `Round N: PR #<pr> conflicts with <base> in <files> — factory/jobs/<id>/round-N/ci.md. Rebase onto origin/<base> and resolve by intent (builder.md "Resolving conflicts"), re-run tests, push --force-with-lease --force-if-includes origin factory/<id>, update build.md ("Round N conflict fix").`
-        A rebase rewrites history, so the next round is `F round-start … --mode full`, and run
+        A rebase rewrites history, so the next round opens with `--mode full` (step 1 as
+        usual: the CI gate, then `F round-start … --mode full`), and run
         **Base moved** for its dependents.
       - 12 → **flag** with its reason: a conflict in `risk_globs` is a human's call, and a job that
         keeps conflicting (`> 2`) means the base is churning under it or tickets overlap — re-plan,
@@ -709,7 +743,8 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
      board — its pre-merge tip — as the `--onto` upstream); `git push --force-with-lease --force-if-includes origin factory/<id>`; `gh pr edit <pr> --base main`; set
      `base: main`. Rebase conflict → `git rebase --abort`, then the **CI gate**'s conflict path (step 5). If the
      restacked diff's `git patch-id` differs from before the rebase, send the job back to
-     **Review** (`F round-start <id> --sha <new head> --mode full`, then UX test again). Same
+     **Review round N+1** from step 1 — the **CI gate** at the new head first, then
+     `F round-start <id> --sha <new head> --mode full` — then UX test again. Same
      patch-id → the content is exactly what was approved and only the commit ids changed:
      `F repin <id> --sha <new head> --reason "restack, patch-id unchanged"` (the one case where
      an approval follows a commit) and continue. Run **Base moved** for jobs stacked on this one.
@@ -747,15 +782,21 @@ Each ticket was verified alone; this verifies them together on `main`.
 
 Never merge. `F transition <id> needs-human --note '<reason>'`; label the PR and issue `needs-human-review`;
 post one PR comment with the reason, the "Notes for the human" from decision.md if any, and the
-exact commands to continue (`/factory approve <id>` or `/factory rework <id> "<note>"`). Leave
+exact commands to continue (`/factory approve <id>` or `/factory rework <id> "<note>"`). A job
+flagged with no review round at its PR head (the pre-round **CI gate**: 3 CI fixes used, or a
+`ci-config`/`permissions`/`infra` failure) gets only `/factory rework <id> "<note>"` — once the
+human has fixed the cause, the rework runs the gate and the reviewers; `F decision … --human`
+refuses a commit no round reviewed. Leave
 the PR **open**. Jobs stacked on or blocked by this one keep waiting (the readiness table).
 
 ### `approve <job-id>`
 
 Take the run lock. Job must be `needs-human` (or `approve`/`pr-open`). First `gh pr view` — if the
 human already merged it on GitHub, just sync the board (`F transition <id> merged --external`).
-Otherwise append `\n---\nHUMAN APPROVE <date> at <headRefOid>` to decision.md,
-`F decision <id> APPROVE --human --sha <headRefOid>`, remove `needs-human-review`, add
+Otherwise `F decision <id> APPROVE --human --sha <headRefOid>` — exit 2 "no review round" (the
+head was never reviewed, or commits landed after the review) → stop and tell the human to use
+`/factory rework <id> "<note>"`. Then append `\n---\nHUMAN APPROVE <date> at <headRefOid>` to
+decision.md, remove `needs-human-review`, add
 `factory-approved`, `F transition <id> pr-open`, and run **Merge** (same gates: base `main`,
 checks green, head unchanged; a human approval overrides the approver's ESCALATE, risk paths and
 missing CI — not a failing CI: a CI fix sent to the builder is new code, so it needs review and

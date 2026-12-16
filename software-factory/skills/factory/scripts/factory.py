@@ -7,7 +7,7 @@ change is appended to factory/events.jsonl (audit trail + metrics source).
 
 Stdlib only; runs on Python 3.9+.
 
-Exit codes: 0 ok · 1 bad input/state · 2 illegal transition · 3 review rounds exhausted
+Exit codes: 0 ok · 1 bad input/state · 2 illegal transition · 3 review rounds (or CI fixes) exhausted
             4 unreadable verdict · 5 lock stale · 6 lock held · 10 diff-match found files
             11 conflicts: builder resolves · 12 conflicts: needs a human
 """
@@ -54,11 +54,12 @@ TRANSITIONS = {
 
 ROUND_ENUMS = {
     "uxTest": ("queued", "running", "PASS", "CHANGES", "SKIPPED", "BLOCKED"),
-    "ci": ("PASS", "FAILED", "none", "flaky"),
     "tests": ("PASS", "FAILED"),
     "mode": ("full", "delta"),
 }
-ROUND_FREE = ("ciReason", "ciRerun", "sha", "prevSha")
+ROUND_FREE = ("sha", "prevSha")
+CI_RESULTS = ("PASS", "FAILED", "none", "flaky")
+CI_GREEN = ("PASS", "flaky", "none")
 JOB_INT = ("pr", "issue", "epic", "conflicts")
 JOB_BOOL = ("uiImpact", "uxDesignSystem")
 JOB_STR = ("base", "uxQueuedAt", "note", "title", "sha", "epicBase", "plan", "ticket")
@@ -147,6 +148,13 @@ def cur_round(job):
     if not rounds:
         raise Fail(1, "job %s has no review round yet" % job["id"])
     return rounds[-1]
+
+
+def reviewed_round(job, sha):
+    """The current round, if it reviews `sha`. After a `repin` the job's `sha` is the restacked
+    head (same patch); the round keeps the commit the reviewers saw."""
+    rounds = job.get("rounds") or []
+    return rounds[-1] if rounds and sha in (rounds[-1].get("sha"), job.get("sha")) else None
 
 
 def touch(job):
@@ -394,13 +402,18 @@ def cmd_round_start(a, d):
     if left <= 0:
         raise Fail(3, "%s used all %d review rounds — flag it (needs-human)" % (
             a.id, a.max_rounds))
+    ci = job.get("headCi") or {}
+    if ci.get("sha") != a.sha or ci.get("result") not in CI_GREEN:
+        raise Fail(2, "no green CI recorded at %s — run the CI gate first (`ci`): reviewers "
+                      "only start on a head whose checks pass" % a.sha[:10])
     n = job.get("round", 0) + 1
     prev = job.get("sha") or ""
     mode = a.mode or ("delta" if n - job.get("roundBase", 0) > 1 and prev else "full")
     if mode == "delta" and not prev:
         raise Fail(1, "delta mode needs a previous round sha")
-    rnd = {"n": n, "sha": a.sha, "prevSha": prev, "mode": mode,
+    rnd = {"n": n, "sha": a.sha, "prevSha": prev, "mode": mode, "ci": ci["result"],
            "reviews": dict((r, "pending") for r in REVIEWERS)}
+    job["ciFixes"] = 0
     job.setdefault("rounds", []).append(rnd)
     job["round"], job["reviews"], job["sha"] = n, dict(rnd["reviews"]), a.sha
     job["decision"], job["approvedSha"], job["humanApproved"] = None, "", False
@@ -409,6 +422,44 @@ def cmd_round_start(a, d):
     save(d, board)
     event(d, "round-start", a.id, round=n, sha=a.sha, mode=mode)
     print("%s: round %d (%s) at %s, %d left after this" % (a.id, n, mode, a.sha[:10], left - 1))
+
+
+def cmd_ci(a, d):
+    """Record the CI gate's result for a PR head. On the sha the current round reviews it is a
+    round fact; on any other sha it is CI *before* review: a failure there opens no round and
+    counts against the CI-fix budget instead."""
+    board = load(d)
+    job = find(board, a.id)
+    ci = job.get("headCi") or {}
+    if ci.get("sha") != a.sha:
+        ci = {"sha": a.sha}
+    rnd = reviewed_round(job, a.sha)
+    over = False
+    if a.result == "rerun":
+        ci["rerun"] = True
+        if rnd:
+            rnd["ciRerun"] = a.sha
+    else:
+        if a.result == "FAILED" and not rnd:
+            if ci.get("result") != "FAILED":  # one fix per failing head, however often recorded
+                job["ciFixes"] = job.get("ciFixes", 0) + 1
+            over = job["ciFixes"] > a.max_fixes
+        ci["result"], ci["reason"] = a.result, a.reason or ""
+        job["noCi"] = a.result == "none"
+        if rnd:
+            rnd["ci"] = a.result
+            if a.reason:
+                rnd["ciReason"] = a.reason
+    job["headCi"] = ci
+    touch(job)
+    save(d, board)
+    event(d, "ci", a.id, sha=a.sha, ci=a.result, round=rnd["n"] if rnd else 0)
+    if over:
+        raise Fail(3, "%s: CI still failing after %d fixes before review — flag it "
+                      "(needs-human)" % (a.id, a.max_fixes))
+    print("%s CI at %s: %s%s" % (a.id, a.sha[:10], a.result,
+                                 "" if rnd else " (before review, fix %d of %d)" % (
+                                     job.get("ciFixes", 0), a.max_fixes) if a.result == "FAILED" else ""))
 
 
 def read_verdict(path, kind):
@@ -469,16 +520,15 @@ def cmd_round_set(a, d):
     job = find(board, a.id)
     rnd = cur_round(job)
     for k, v in parse_kv(a.pairs):
+        if k in ("ci", "ciReason", "ciRerun"):
+            raise Fail(1, "%s is not a round-set field — record CI with `ci <id> --sha <head> "
+                          "<result>`" % k)
         if k in ROUND_ENUMS:
             if v not in ROUND_ENUMS[k]:
                 raise Fail(1, "%s must be one of %s" % (k, ", ".join(ROUND_ENUMS[k])))
         elif k not in ROUND_FREE:
             raise Fail(1, "unknown round field %r" % k)
         rnd[k] = v
-        if k == "ci" and v == "none":
-            job["noCi"] = True
-        elif k == "ci":
-            job["noCi"] = False
     touch(job)
     save(d, board)
     event(d, "round-set", a.id, round=rnd["n"], **dict(parse_kv(a.pairs)))
@@ -526,6 +576,9 @@ def cmd_decision(a, d):
         if a.human:
             if job["stage"] not in ("needs-human", "approve", "pr-open"):
                 raise Fail(2, "human approve needs stage needs-human/approve/pr-open")
+            if not reviewed_round(job, a.sha):
+                raise Fail(2, "no review round at %s — a human approve never replaces the "
+                              "review: `rework` it so the reviewers see this commit" % a.sha[:10])
             job["humanApproved"] = True
         else:
             if job["stage"] != "approve":
@@ -551,7 +604,7 @@ def cmd_rework(a, d):
     if job["stage"] in TERMINAL or job["stage"] == "blocked":
         raise Fail(2, "cannot rework a %s job" % job["stage"])
     src = job["stage"]
-    job["roundBase"] = job.get("round", 0)
+    job["roundBase"], job["ciFixes"] = job.get("round", 0), 0
     job["decision"], job["approvedSha"], job["humanApproved"] = None, "", False
     dst = "build"
     if job.get("uxDesignNeed") == "yes" and design_invalid(job, d):
@@ -1050,7 +1103,7 @@ def cmd_metrics(a, d):
                 m = jobs.setdefault(jid, {"id": jid, "started": "", "merged": "", "rounds": 0,
                                           "escalations": 0, "ciFailed": 0, "flaky": 0,
                                           "uxChanges": 0, "reasons": [], "uxDesignWaitMin": 0,
-                                          "uxDesignReviews": 0, "_reviewSince": ""})
+                                          "uxDesignReviews": 0, "_reviewSince": "", "_ci": set()})
                 if e["event"] == "agent-start":
                     open_agents[(jid, e.get("agent"))] = e["ts"]
                 elif e["event"] == "agent-end":
@@ -1076,16 +1129,21 @@ def cmd_metrics(a, d):
                         m["reasons"].append(e.get("note", ""))
                 elif e["event"] == "round-start":
                     m["rounds"] = max(m["rounds"], e.get("round", 0))
-                elif e["event"] == "round-set":
-                    if e.get("ci") == "FAILED":
-                        m["ciFailed"] += 1
-                    if e.get("ci") == "flaky":
-                        m["flaky"] += 1
+                elif e["event"] in ("round-set", "ci"):
+                    # `ci` events name the head: the same result recorded again counts once
+                    key = (e.get("sha"), e.get("ci"))
+                    if not e.get("sha") or key not in m["_ci"]:
+                        m["_ci"].add(key)
+                        if e.get("ci") == "FAILED":
+                            m["ciFailed"] += 1
+                        if e.get("ci") == "flaky":
+                            m["flaky"] += 1
                     if e.get("uxTest") == "CHANGES":
                         m["uxChanges"] += 1
     rows = sorted(jobs.values(), key=lambda m: m["started"] or "~")
     for m in rows:
         m.pop("_reviewSince", None)
+        m.pop("_ci", None)
         m["cycleMin"] = m["activeCycleMin"] = None
         if m["started"] and m["merged"]:
             m["cycleMin"] = int((parse_ts(m["merged"]) - parse_ts(m["started"])).total_seconds() // 60)
@@ -1152,6 +1210,14 @@ def build_parser():
     s.add_argument("--max-rounds", type=int, default=3)
     s.set_defaults(fn=cmd_round_start)
 
+    s = sub.add_parser("ci", help="record the CI gate's result for a PR head (before or after review)")
+    s.add_argument("id")
+    s.add_argument("result", choices=CI_RESULTS + ("rerun",))
+    s.add_argument("--sha", required=True)
+    s.add_argument("--reason")
+    s.add_argument("--max-fixes", type=int, default=3)
+    s.set_defaults(fn=cmd_ci)
+
     s = sub.add_parser("review", help="record a reviewer verdict for the current round")
     s.add_argument("id")
     s.add_argument("reviewer")
@@ -1164,7 +1230,7 @@ def build_parser():
     s.add_argument("--kind", choices=sorted(VERDICT_RE), default="review")
     s.set_defaults(fn=cmd_verdict)
 
-    s = sub.add_parser("round-set", help="set current-round fields: uxTest ci ciReason ciRerun tests")
+    s = sub.add_parser("round-set", help="set current-round fields: uxTest tests")
     s.add_argument("id")
     s.add_argument("pairs", nargs="+")
     s.set_defaults(fn=cmd_round_set)

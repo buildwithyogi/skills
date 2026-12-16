@@ -31,6 +31,29 @@ class SkillRulesTest(unittest.TestCase):
         for name in sub:
             self.assertIn("`F %s" % name, self.skill, name)
 
+    def test_ci_gate_runs_before_the_review_round_opens(self):
+        rnd = self.skill.split("**Review round N** (start N=1")[1].split("**Base moved**")[0]
+        self.assertLess(rnd.index("**CI gate** at `$SHA`"), rnd.index("F round-start <id> --sha $SHA"))
+        # a head that moved after an approval: back to build before the gate, approval cleared
+        self.assertLess(rnd.index("`approve` or `pr-open`"), rnd.index("**CI gate** at `$SHA`"))
+        gate = self.skill.split("**CI gate** (`ci_gate(job)`")[1].split("**Approve.**")[0]
+        self.assertIn("F ci <id> --sha", gate)
+        self.assertNotIn("F round-set <id> ci", self.skill)  # one way to record CI
+        self.assertIn("MAX_CI_FIXES = 3", self.skill)
+        self.assertNotIn("or a CI failure sent to the builder", self.skill)  # it uses no round now
+        # every path to a round goes through step 1 — round-start refuses without a green `F ci`
+        for m in re.finditer(r"`F round-start <id> --sha <new head>[^`]*`", self.skill):
+            self.assertIn("CI gate", self.skill[max(0, m.start() - 200):m.start()])
+        self.assertNotIn("--reason '", self.skill)  # `--reason=…`: a reason may start with a dash
+        # several CI failures can land in one round folder: each one is kept for the approver
+        self.assertNotIn("overwrite on a later failure", self.skill)
+        self.assertIn("append", gate)
+        self.assertIn("every block", read("agents", "approver.md"))
+        self.assertIn("last block", read("agents", "builder.md"))
+        # a job flagged before its code was reviewed can only be reworked, never approved
+        flag = self.skill.split("### Flagging")[1].split("### `approve")[0]
+        self.assertIn("no review round", flag)
+
     def test_stages_match_script_and_dashboard(self):
         dash = read("skills", "factory", "templates", "dashboard.html")
         for stage in factory.STAGES:

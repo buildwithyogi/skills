@@ -103,7 +103,7 @@ Branch: factory/<id>   Base: <base>   PR: #<n>   Commits: <short shas>
 ```
 On resume ("Round N reviews are in …", "Round N: tests are red …" — read `round-N/tests.txt`,
 "Round N UX test failed: …", "Round N CI failed …" or "Round N: PR … conflicts …"): read every review in that round folder (and any `human-note.md`,
-`ci.md` — its `## Why it failed` and log excerpt — and `ux-test.md` — look at the screenshots it cites
+`ci.md` — the last block's `## Why it failed` and log excerpt (earlier blocks are failures already fixed) — and `ux-test.md` — look at the screenshots it cites
 under `round-N/evidence/`), fix every `[blocker]` (an adversary blocker comes with a repro: commit it as a regression test
 that fails first, then make it pass), fix `[nit]`s when cheap (any behaviour fix follows the same red → green cycle and goes in the TDD log); for a CI failure reproduce it locally first (same command as the
 failing check) and fix the cause, never by skipping, deleting or loosening the check or test, and never edit
