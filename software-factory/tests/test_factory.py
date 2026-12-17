@@ -49,7 +49,11 @@ class Base(unittest.TestCase):
     def to_review(self, jid="42-rate-limit", sha=SHA1):
         self.ok("transition", jid, "spec")
         self.ok("transition", jid, "build")
-        self.ok("round-start", jid, "--sha", sha)
+        self.start(jid, sha)
+
+    def start(self, jid, sha, *extra):
+        self.ok("ci", jid, "--sha", sha, "PASS")
+        self.ok("round-start", jid, "--sha", sha, *extra)
 
     def pass_all(self, jid="42-rate-limit"):
         self.ok("round-set", jid, "tests=PASS")
@@ -59,7 +63,7 @@ class Base(unittest.TestCase):
     def to_pr_open(self, jid="42-rate-limit", sha=SHA1):
         self.to_review(jid, sha)
         self.pass_all(jid)
-        self.ok("round-set", jid, "uxTest=SKIPPED", "ci=PASS")
+        self.ok("round-set", jid, "uxTest=SKIPPED")
         self.ok("transition", jid, "approve")
         self.ok("decision", jid, "APPROVE", "--sha", sha)
         self.ok("set", jid, "pr=57")
@@ -187,12 +191,12 @@ class RoundTest(Base):
         self.to_review()
         for sha in ("c" * 40, "d" * 40):
             self.ok("transition", "42-rate-limit", "build")
-            self.ok("round-start", "42-rate-limit", "--sha", sha)
+            self.start("42-rate-limit", sha)
         self.ok("transition", "42-rate-limit", "build")
         code, _, err = self.run_cli("round-start", "42-rate-limit", "--sha", "e" * 40)
         self.assertEqual(code, 3)
         self.ok("rework", "42-rate-limit")
-        self.ok("round-start", "42-rate-limit", "--sha", "e" * 40)
+        self.start("42-rate-limit", "e" * 40)
         self.assertEqual(self.job("42-rate-limit")["round"], 4)
 
     def test_second_round_is_delta_with_prev_sha(self):
@@ -200,7 +204,7 @@ class RoundTest(Base):
         self.to_review()
         self.assertEqual(self.job("42-rate-limit")["rounds"][0]["mode"], "full")
         self.ok("transition", "42-rate-limit", "build")
-        self.ok("round-start", "42-rate-limit", "--sha", SHA2)
+        self.start("42-rate-limit", SHA2)
         r = self.job("42-rate-limit")["rounds"][1]
         self.assertEqual((r["mode"], r["prevSha"], r["sha"]), ("delta", SHA1, SHA2))
 
@@ -208,7 +212,7 @@ class RoundTest(Base):
         self.add()
         self.to_review()
         self.ok("rework", "42-rate-limit")
-        self.ok("round-start", "42-rate-limit", "--sha", SHA2)
+        self.start("42-rate-limit", SHA2)
         self.assertEqual(self.job("42-rate-limit")["rounds"][1]["mode"], "full")
 
     def test_review_from_file(self):
@@ -235,6 +239,145 @@ class RoundTest(Base):
         with open(p, "w") as f:
             f.write("ESCALATE\nreason\n")
         self.assertEqual(self.ok("verdict", p, "--kind", "decision").strip(), "ESCALATE")
+
+
+class CiFirstTest(Base):
+    """CI is checked on the PR head before a review round opens: a red check costs no round."""
+    JID = "42-rate-limit"
+
+    def to_build(self):
+        self.add()
+        self.ok("transition", self.JID, "spec")
+        self.ok("transition", self.JID, "build")
+
+    def ci(self, sha, result, *extra):
+        return self.run_cli("ci", self.JID, "--sha", sha, result, *extra)[0]
+
+    def round_start(self, sha):
+        return self.run_cli("round-start", self.JID, "--sha", sha)
+
+    def test_round_start_needs_green_ci_at_that_sha(self):
+        self.to_build()
+        code, _, err = self.round_start(SHA1)
+        self.assertEqual(code, 2)
+        self.assertIn("CI gate", err)
+        self.assertEqual(self.ci(SHA1, "FAILED", "--reason", "test: x"), 0)
+        self.assertEqual(self.round_start(SHA1)[0], 2)
+        self.assertEqual(self.ci(SHA2, "PASS"), 0)
+        self.assertEqual(self.round_start(SHA1)[0], 2)  # green, but at another commit
+        self.assertEqual(self.round_start(SHA2)[0], 0)
+
+    def test_ci_failure_before_review_uses_no_round(self):
+        self.to_build()
+        self.assertEqual(self.ci(SHA1, "FAILED", "--reason", "lint: unused import"), 0)
+        j = self.job(self.JID)
+        self.assertEqual((j["stage"], j.get("round", 0), j["ciFixes"]), ("build", 0, 1))
+        self.assertEqual(self.ci(SHA2, "PASS"), 0)
+        code, out, _ = self.round_start(SHA2)
+        self.assertEqual(code, 0)
+        self.assertIn("2 left after this", out)
+        j = self.job(self.JID)
+        self.assertEqual((j["round"], j["rounds"][0]["ci"], j["ciFixes"]), (1, "PASS", 0))
+
+    def test_ci_fix_cap_then_rework_resets_it(self):
+        self.to_build()
+        for c in "cde":
+            self.assertEqual(self.ci(c * 40, "FAILED"), 0)
+        code, _, err = self.run_cli("ci", self.JID, "--sha", "f" * 40, "FAILED")
+        self.assertEqual(code, 3)
+        self.assertIn("CI", err)
+        self.assertEqual(self.ci("f" * 40, "FAILED"), 3)  # recorded again: still over budget
+        self.ok("rework", self.JID)
+        self.assertEqual(self.ci("1" * 40, "FAILED"), 0)
+
+    def test_same_sha_failure_counts_once(self):
+        self.to_build()
+        self.ci(SHA1, "FAILED")
+        self.ci(SHA1, "FAILED")
+        self.assertEqual(self.job(self.JID)["ciFixes"], 1)
+
+    def test_no_ci_before_review_marks_job(self):
+        self.to_build()
+        self.assertEqual(self.ci(SHA1, "none"), 0)
+        self.assertEqual(self.round_start(SHA1)[0], 0)
+        j = self.job(self.JID)
+        self.assertEqual((j["noCi"], j["rounds"][0]["ci"]), (True, "none"))
+
+    def test_rerun_is_remembered_and_flaky_opens_the_round(self):
+        self.to_build()
+        self.assertEqual(self.ci(SHA1, "rerun"), 0)
+        self.assertTrue(self.job(self.JID)["headCi"]["rerun"])
+        self.assertEqual(self.round_start(SHA1)[0], 2)  # still waiting on the re-run
+        self.assertEqual(self.ci(SHA1, "flaky"), 0)
+        self.assertTrue(self.job(self.JID)["headCi"]["rerun"])
+        self.assertEqual(self.round_start(SHA1)[0], 0)
+        self.assertEqual(self.job(self.JID)["rounds"][0]["ci"], "flaky")
+
+    def test_ci_on_the_reviewed_sha_updates_the_round_not_the_fix_count(self):
+        self.add()
+        self.to_review()
+        self.assertEqual(self.ci(SHA1, "FAILED", "--reason", "main moved"), 0)
+        j = self.job(self.JID)
+        self.assertEqual((j["rounds"][0]["ci"], j["rounds"][0]["ciReason"], j["ciFixes"]),
+                         ("FAILED", "main moved", 0))
+
+    def test_ci_on_a_repinned_head_is_a_round_fact(self):
+        self.add()
+        self.to_pr_open()
+        self.ok("repin", self.JID, "--sha", SHA2, "--reason", "restack, patch-id unchanged")
+        self.assertEqual(self.ci(SHA2, "FAILED", "--reason", "main moved"), 0)
+        j = self.job(self.JID)
+        self.assertEqual((j["rounds"][0]["ci"], j.get("ciFixes", 0)), ("FAILED", 0))
+
+    def test_human_approve_needs_a_review_round_at_that_sha(self):
+        self.to_build()
+        self.ci(SHA1, "FAILED", "--reason=permissions: missing secret")
+        self.ok("transition", self.JID, "needs-human", "--note", "CI failed (permissions)")
+        code, _, err = self.run_cli("decision", self.JID, "APPROVE", "--human", "--sha", SHA1)
+        self.assertEqual(code, 2)
+        self.assertIn("rework", err)
+        self.assertEqual(self.run_cli("transition", self.JID, "pr-open")[0], 2)
+
+    def test_human_approve_refuses_commits_after_the_review(self):
+        self.add()
+        self.to_review()
+        self.ok("transition", self.JID, "needs-human", "--note", "doubt")
+        self.assertEqual(self.run_cli("decision", self.JID, "APPROVE", "--human", "--sha", SHA2)[0], 2)
+        self.ok("decision", self.JID, "APPROVE", "--human", "--sha", SHA1)
+
+    def test_round_set_does_not_record_ci(self):
+        self.add()
+        self.to_review()
+        for pair in ("ci=FAILED", "ciReason=x", "ciRerun=" + SHA1):
+            code, _, err = self.run_cli("round-set", self.JID, pair)
+            self.assertEqual(code, 1, pair)
+        self.assertIn("`ci <id> --sha", err)
+        self.assertEqual(self.job(self.JID)["rounds"][0]["ci"], "PASS")
+
+    def test_reason_may_start_with_a_dash(self):
+        self.to_build()
+        self.assertEqual(self.ci(SHA1, "FAILED", "--reason=-Werror: unused variable"), 0)
+        self.assertEqual(self.job(self.JID)["headCi"]["reason"], "-Werror: unused variable")
+
+    def test_preflight_reads_the_ci_recorded_before_review(self):
+        self.add()
+        self.to_review()
+        self.pass_all()
+        self.ok("round-set", self.JID, "uxTest=SKIPPED")
+        self.ok("transition", self.JID, "approve")
+        out = self.ok("preflight", self.JID, "--pr-head", SHA1, "--mergeable", "MERGEABLE",
+                      "--profile", os.path.join(self.d, "profile.md"))
+        self.assertIn("ci: PASS", out)
+
+    def test_metrics_count_ci_failures_before_review(self):
+        self.to_build()
+        self.ci(SHA1, "FAILED")
+        self.ci(SHA1, "FAILED")  # the same failure recorded again on a later pass
+        self.ci(SHA2, "rerun")
+        self.ci(SHA2, "flaky")
+        self.ci(SHA2, "flaky")
+        summary = json.loads(self.ok("metrics").splitlines()[0])
+        self.assertEqual((summary["ciFailures"], summary["flaky"]), (1, 1))
 
 
 class MergeGateTest(Base):
@@ -278,13 +421,13 @@ class MergeGateTest(Base):
     def test_no_ci_needs_human(self):
         self.add()
         self.to_pr_open()
-        self.ok("round-set", "42-rate-limit", "ci=none")
+        self.ok("ci", "42-rate-limit", "--sha", SHA1, "none")
         self.assertEqual(self.run_cli("merge-check", "42-rate-limit", "--head", SHA1)[0], 2)
 
     def test_security_blocker_round_needs_human(self):
         self.add()
         self.to_review()
-        self.ok("round-set", "42-rate-limit", "tests=PASS", "uxTest=SKIPPED", "ci=PASS")
+        self.ok("round-set", "42-rate-limit", "tests=PASS", "uxTest=SKIPPED")
         review = os.path.join(self.d, "review-security.md")
         with open(review, "w") as f:
             f.write("VERDICT: CHANGES\nx\n- [blocker] a.py:1 — sqli\n")
@@ -356,7 +499,7 @@ class MergeGateTest(Base):
     def test_restack_round_from_pr_open_clears_approval(self):
         self.add()
         self.to_pr_open()
-        self.ok("round-start", "42-rate-limit", "--sha", SHA2, "--mode", "full")
+        self.start("42-rate-limit", SHA2, "--mode", "full")
         j = self.job("42-rate-limit")
         self.assertEqual((j["stage"], j["decision"], j["approvedSha"]), ("review", None, ""))
 
@@ -573,7 +716,8 @@ class ApproverTest(Base):
         self.add()
         self.to_review()
         self.pass_all()
-        self.ok("round-set", self.JID, "uxTest=SKIPPED", "ci=" + ci)
+        self.ok("round-set", self.JID, "uxTest=SKIPPED")
+        self.ok("ci", self.JID, "--sha", SHA1, ci)
         self.ok("transition", self.JID, "approve")
 
     def preflight(self, *extra, **kw):
@@ -645,9 +789,9 @@ class ApproverTest(Base):
         for r in ("code", "adversary"):
             self.ok("review", self.JID, r, "--verdict", "PASS")
         self.ok("transition", self.JID, "build")
-        self.ok("round-start", self.JID, "--sha", SHA2)
+        self.start(self.JID, SHA2)
         self.pass_all()
-        self.ok("round-set", self.JID, "uxTest=SKIPPED", "ci=PASS")
+        self.ok("round-set", self.JID, "uxTest=SKIPPED")
         self.ok("transition", self.JID, "approve")
 
     def test_forced_changes_for_unreadable_review_fails_closed(self):
@@ -663,7 +807,7 @@ class ApproverTest(Base):
     def test_legacy_round_blocker_survives_a_pass_recorded_after_upgrade(self):
         self.add()
         self.to_review()
-        self.ok("round-set", self.JID, "tests=PASS", "uxTest=SKIPPED", "ci=PASS")
+        self.ok("round-set", self.JID, "tests=PASS", "uxTest=SKIPPED")
         self.ok("review", self.JID, "security", "--verdict", "CHANGES")
         path = os.path.join(self.d, "board.json")
         with open(path) as f:
@@ -679,7 +823,7 @@ class ApproverTest(Base):
     def test_security_blocker_survives_a_pass_recorded_in_the_same_round(self):
         self.add()
         self.to_review()
-        self.ok("round-set", self.JID, "tests=PASS", "uxTest=SKIPPED", "ci=PASS")
+        self.ok("round-set", self.JID, "tests=PASS", "uxTest=SKIPPED")
         self.ok("review", self.JID, "security", "--file", self.review_file("VERDICT: CHANGES\nx\n- [blocker] a.py:1 — sqli\n"))
         self.ok("review", self.JID, "security", "--verdict", "PASS")
         for r in ("code", "adversary"):

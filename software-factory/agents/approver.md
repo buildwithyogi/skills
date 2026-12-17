@@ -50,7 +50,7 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
    or `ci: flaky` — the suite is green at this commit twice over; do not run it again. Only when
    preflight says `ci: none` (no CI ran it): run the test command in the worktree yourself — only
    when the worktree is at `Head` (above).
-2. CI history: read every `round-*/ci.md` — each earlier failure's cause was fixed in code, not by
+2. CI history: read every block of every `round-*/ci.md` (one block per failing head, `---` between them) — each earlier failure's cause was fixed in code, not by
    skipping or loosening a check or test. `ci: flaky` (green only on a re-run) → say so in Notes.
 3. Every Acceptance Criterion is met — point to the test or code that proves it.
 4. Every prior `[blocker]` was fixed (or the builder's disagreement is sound). An adversary

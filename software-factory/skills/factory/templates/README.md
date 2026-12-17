@@ -13,6 +13,8 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
    † UI jobs only: ux-design.md (contract) + ux-design.html mockup + screenshots on the issue;
      /factory ux-design-approve | ux-design-rework; one design per screen at a time; no design
      system yet → a ux-design-system ticket goes first
+   CI runs on the PR before the reviewers: red → back to the builder, no review round used
+     (3 CI fixes per round, then flagged).
    * UI-impacting jobs only, one at a time: runs the app (base + branch), before/after evidence on the PR
                                                    │
      APPROVE + green CI ─► gh pr merge (squash, pinned to the approved commit)
