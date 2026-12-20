@@ -266,7 +266,10 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    stack: <language/framework, or "undecided" if no app code yet>
    install: <cmd or none>
    test: <cmd, or "undecided">
-   lint: <cmd or none>
+   lint: <cmd or none>              # quality gate: must exit 0 before a PR opens and in every round
+   typecheck: <cmd or none>         # quality gate, e.g. tsc --noEmit, mypy ., dotnet build -warnaserror
+   coverage: <cmd or none>          # quality gate: runs the tests and exits non-zero below the threshold (default 80% lines),
+                                    # e.g. pytest --cov --cov-fail-under=80, vitest run --coverage --coverage.thresholds.lines=80
    has_ui: <yes|no|undecided>
    ux_design_system: <paths/URLs of the UX design system, or none>   # read by ux-designer, builder, reviewer-code
    max_parallel: 3
@@ -310,6 +313,11 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    No Node → say so; UI jobs will be `BLOCKED` until it is fixed.
    `risk_globs`: start from the default, add what this repo's layout calls for, and confirm the
    list with the user in the same question.
+   **Quality gate** (`lint`, `typecheck`, `coverage`): detect each from the manifest scripts,
+   `Makefile`, lint/type configs and the coverage tool the stack uses; build `coverage` so the
+   threshold is in the command (it must fail by exit code). Run each once on `main`. One that
+   fails there already would fail every job → show the result and ask (AskUserQuestion): fix
+   `main` first / use the current figure as the threshold / `none`. Confirm all three with the user.
    **UX design system** (when `has_ui: yes`): look for `docs/ux-design-system.md`, `docs/design-system*`, token/theme files
    (`tokens.*`, `theme.*`, `tailwind.config.*`, CSS custom-property files), a component library in
    the manifest (MUI, Chakra, Radix, shadcn, Ant, a workspace UI package) and Storybook
@@ -539,6 +547,8 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
      **UX design review**. After approval, `F transition <id> build` and `SendMessage` `builder-<id>`:
      `Design updated for your UX DESIGN GAP: re-read ux-design.md and continue.` A second UX-DESIGN-GAP on the
      same point → flag.
+   - Reply `GATE-BLOCKED: <command>`: the builder cannot pass the profile's quality gate (`lint`,
+     `typecheck` or `coverage`) without loosening it; its reason is under `## Doubts` in build.md → flag.
 
    **Review round N** (start N=1; until `F round-start` opens it, N = the job's `round` + 1).
    1. *Pin, then CI first.* `SHA=$(git -C .worktrees/<id> rev-parse HEAD)`; it must equal the PR's
@@ -559,8 +569,10 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       `$SHA`) — it prints the
       mode: **full** (round 1, and the first round after a rework, restack or rebase) or **delta**
       (the fix diff `<prevSha>..<sha>` only). Exit 3 → **flag** "review rounds exhausted".
-   2. *Tests, once.* Run the profile's `test` command in `.worktrees/<id>` yourself and write
-      `round-N/tests.txt`: the command, `sha`, `exit: <code>`, last ~40 lines of output.
+   2. *Tests, once.* Run the profile's `test` command in `.worktrees/<id>` yourself (the `coverage`
+      command instead, when set — it runs the tests too), then `lint` and `typecheck` (skip each
+      that is `none`), and write `round-N/tests.txt`: per command its line, `sha`, `exit: <code>`
+      and last ~40 lines of output; then one `exit: <code>` line, 0 only when every command exited 0.
       `F round-set <id> tests=PASS|FAILED`. Red → no reviewers: `F transition <id> build`,
       `SendMessage` `builder-<id>`: `Round N: tests are red at <sha> — factory/jobs/<id>/round-N/tests.txt. Fix, commit, push, update build.md ("Round N fixes").`
       Then round N+1. (Reviewers read tests.txt instead of each running the suite in the same tree.)

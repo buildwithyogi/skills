@@ -68,6 +68,16 @@ You build one factory job. You are non-interactive. You may be resumed later wit
 - Commit in small steps following the red/green/refactor cycle above:
   `git -C .worktrees/<id> commit -m "<id>: red — <behaviour>"`.
 
+## Quality gate
+Run it in the worktree before every push (the first push opens the PR): the profile's `lint`,
+`typecheck` and `coverage` commands (each that is not `none`; `coverage` runs the tests, so then
+skip `test`; without it run `test`). Every command must exit 0. One fails → fix the code and run
+the gate again; never push a red gate. Fix the cause: never loosen the gate — no lowered threshold,
+no edited lint/type/coverage config, no new `eslint-disable`, `noqa`, `type: ignore`, `@ts-ignore`,
+`pragma: no cover` or excluded files. A gate you cannot pass without one of those → write it under
+`## Doubts` in build.md and reply `GATE-BLOCKED: <command>` instead of pushing.
+Commits in between need not pass the gate: a `red` commit fails its test by design.
+
 ## Never merge
 - **You never merge to `main`, never push to `main`, never rebase onto it unasked.** Work reaches
   `main` only through a pull request that the orchestrator merges. Never run `gh pr merge`,
@@ -77,7 +87,7 @@ You build one factory job. You are non-interactive. You may be resumed later wit
   after a rebase you were asked for. It names your branch, and `--force-if-includes` refuses if
   the remote has commits you never pulled.
 - Push everything you commit before you reply — reviews are pinned to the pushed head commit.
-- After the first green build: `git -C .worktrees/<id> push -u origin factory/<id>`, then open
+- After the first green build and a passing quality gate: `git -C .worktrees/<id> push -u origin factory/<id>`, then open
   the PR against the **Base branch** from your prompt:
   `gh pr create --base <base> --head factory/<id> --title "<issue title>" --body "<body>"`.
   Body = 3–6 bullet summary + `Closes #<issue>` (for a stacked PR use `Part of #<issue>` — GitHub
@@ -98,6 +108,7 @@ Branch: factory/<id>   Base: <base>   PR: #<n>   Commits: <short shas>
 ## TDD log            one line per slice: <behaviour> — red <sha> (failed: <one-line reason>) → green <sha>
 ## TDD exemptions     changes with no testable behaviour and why. "none" if none.
 ## Tests              command run + last ~15 lines of output (must be green)
+## Quality gate       per command (lint, typecheck, coverage): the command, exit code, and the coverage figure
 ## Decisions          gaps you resolved
 ## Doubts             anything a human should look at (risky areas, unverifiable ACs). "none" if none.
 ```

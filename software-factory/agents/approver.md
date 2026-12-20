@@ -46,7 +46,8 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
 
 ## Check
 0. Preflight covers the pinned commit, mergeability and the verdicts (above). Nothing to re-run.
-1. Tests: the last round's `tests.txt` names `Head` and `exit: 0`, and preflight says `ci: PASS`
+1. Tests: the last round's `tests.txt` names `Head` and every `exit:` line is `exit: 0` (tests or
+   coverage, lint, typecheck — the profile's quality gate), and preflight says `ci: PASS`
    or `ci: flaky` — the suite is green at this commit twice over; do not run it again. Only when
    preflight says `ci: none` (no CI ran it): run the test command in the worktree yourself — only
    when the worktree is at `Head` (above).

@@ -326,6 +326,28 @@ class SkillRulesTest(unittest.TestCase):
         for name in ("reviewer-code", "reviewer-security"):
             self.assertNotIn("plain-writing", read("agents", name + ".md"), name)
 
+    def test_profile_has_quality_gate_fields(self):
+        profile = self.skill.split("# Repo profile")[1].split("```")[0]
+        for field in ("lint:", "typecheck:", "coverage:"):
+            self.assertIn(field, profile, field)
+        self.assertIn("80", profile)
+
+    def test_builder_runs_quality_gate_before_pr(self):
+        b = read("agents", "builder.md")
+        gate = b.index("## Quality gate")
+        self.assertLess(gate, b.index("gh pr create"))
+        section = b[gate:].split("\n## ", 1)[0]
+        for cmd in ("`lint`", "`typecheck`", "`coverage`"):
+            self.assertIn(cmd, section, cmd)
+        self.assertIn("before every push", section)
+        self.assertIn("never loosen", section)
+        self.assertIn("## Quality gate", b.split("## Output")[1])  # build.md records it
+
+    def test_round_runs_quality_gate(self):
+        step = self.skill.split("2. *Tests, once.*")[1].split("3. *Inputs, once")[0]
+        for cmd in ("`lint`", "`typecheck`", "`coverage`"):
+            self.assertIn(cmd, step, cmd)
+
     def test_plugin_manifest(self):
         m = json.loads(read(".claude-plugin", "plugin.json"))
         self.assertEqual(m["name"], "software-factory")
