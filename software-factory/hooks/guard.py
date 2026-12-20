@@ -20,6 +20,9 @@ Blocks (exit 2, reason on stderr):
     a branch other than factory/*; --force-with-lease without --force-if-includes or a
     <branch>:<full sha> pin (a background fetch would let it clobber commits it never saw)
   - --no-verify on git commit / git push
+  - skipping git hooks: HUSKY=0, SKIP=, LEFTHOOK=0, PRE_COMMIT_ALLOW_NO_CONFIG=… on a commit/push
+    or exported, `git -c core.hooksPath=…`, and `git config core.hooksPath` (setup may set it to
+    the repo's own hooks folder; agents never)
   - gh pr merge from a factory agent (only the orchestrator merges)
   - gh pr merge by the orchestrator without --squash + --match-head-commit, or with --admin
   - merging or editing branch protection through `gh api`
@@ -229,6 +232,33 @@ def picks_side(sub, args):
     return False
 
 
+HOOK_SKIP_ENV = re.compile(
+    r"(HUSKY|SKIP|LEFTHOOK|LEFTHOOK_EXCLUDE|PRE_COMMIT_ALLOW_NO_CONFIG|SKIP_SIMPLE_GIT_HOOKS)=")
+HOOKS_PATHS_SETUP_MAY_SET = (".githooks", ".husky", ".husky/_")
+HOOK_SKIP = "skipping the repo's git hooks is not allowed; fix what the hook reports"
+
+
+def skips_hooks(toks, sub, args, is_agent):
+    """A hook bypass: a skip variable, `-c core.hooksPath=…`, or repointing core.hooksPath."""
+    if toks[:1] == ["export"] and any(HOOK_SKIP_ENV.match(t) for t in toks[1:]):
+        return HOOK_SKIP
+    if sub not in ("commit", "push", "config"):
+        return None
+    head = toks[:toks.index("git")]
+    if sub in ("commit", "push") and any(HOOK_SKIP_ENV.match(t) for t in head):
+        return HOOK_SKIP
+    pre = toks[toks.index("git") + 1:len(toks) - len(args) - 1]
+    if any(a == "-c" and b.lower().startswith("core.hookspath") for a, b in zip(pre, pre[1:])):
+        return HOOK_SKIP
+    keys = [i for i, a in enumerate(args) if a.lower() == "core.hookspath"]
+    if sub == "config" and keys and any(a.startswith("--unset") for a in args):
+        return HOOK_SKIP
+    if sub == "config" and keys and keys[0] + 1 < len(args):  # a write; a read names no value
+        if is_agent or args[keys[0] + 1] not in HOOKS_PATHS_SETUP_MAY_SET:
+            return "only setup sets core.hooksPath, and only to the repo's own hooks folder"
+    return None
+
+
 def check_segment(toks, is_agent, cwd=None):
     sub, args = git_sub(toks)
     if picks_side(sub, args):
@@ -241,6 +271,9 @@ def check_segment(toks, is_agent, cwd=None):
             return reason
     if sub == "commit" and ("--no-verify" in args or "-n" in args):
         return "--no-verify is not allowed"
+    reason = skips_hooks(toks, sub, args, is_agent)
+    if reason:
+        return reason
     if "gh" in toks:
         g = toks[toks.index("gh") + 1:]
         if g[:2] == ["pr", "merge"]:

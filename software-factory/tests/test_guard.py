@@ -39,6 +39,24 @@ class CheckTest(unittest.TestCase):
                     "git push --no-verify origin factory/1-x"):
             self.assertTrue(self.blocked(cmd), cmd)
 
+    def test_hook_bypass(self):
+        for cmd in ("HUSKY=0 git commit -m x", "SKIP=mypy git commit -m x",
+                    "LEFTHOOK=0 git push origin factory/1-x", "LEFTHOOK_EXCLUDE=lint git commit -m x",
+                    "PRE_COMMIT_ALLOW_NO_CONFIG=1 git commit -m x",
+                    "SKIP_SIMPLE_GIT_HOOKS=1 git commit -m x",
+                    "env HUSKY=0 git -C .worktrees/1-x commit -m x",
+                    "export HUSKY=0 && git commit -m x",
+                    "git -c core.hooksPath=/dev/null commit -m x",
+                    "git -c core.hooksPath=/dev/null push origin factory/1-x",
+                    "git config core.hooksPath /dev/null", "git config --unset core.hooksPath"):
+            self.assertTrue(self.blocked(cmd), cmd)
+        self.assertFalse(self.blocked("git commit -m 'HUSKY=0 is blocked'"))
+        self.assertFalse(self.blocked("SKIP=x make test"))
+        # setup (the orchestrator) turns on .githooks; agents never touch hooksPath
+        self.assertFalse(self.blocked("git config core.hooksPath .githooks", agent=False))
+        for read in ("git config core.hooksPath", "git config --get core.hooksPath"):
+            self.assertFalse(self.blocked(read), read)
+
     def test_agents_never_merge(self):
         cmd = "gh pr merge 5 --squash --delete-branch --match-head-commit " + SHA
         self.assertTrue(self.blocked(cmd, agent=True))

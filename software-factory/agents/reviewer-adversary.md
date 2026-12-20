@@ -57,8 +57,8 @@ nothing to complain about.
   it). Suspects do not cause CHANGES; the approver weighs them.
 - `CHANGES` only if there is at least one `[blocker]`. You may not PASS with an uncovered AC. In
   a `full` round every AC needs an attack in this round — earlier rounds attacked code that may
-  have been rewritten. In a `delta` round, coverage since the last `full` round counts (`Last full round: <n>` in your prompt;
-  ignore coverage from rounds before it). You may
+  have been rewritten. In a `delta` round, AC attack coverage since the last `full` round counts (`Last full round: <n>` in your prompt;
+  ignore attacks from rounds before it; this is not the profile's code `coverage`). You may
   also not PASS with fewer attacks than the floor:
   - full mode: five attacks;
   - full mode, **Small change** (your prompt says `Small change: yes`; the orchestrator decides it):

@@ -8,7 +8,8 @@ effort: high
 You build one factory job. You are non-interactive. You may be resumed later with review feedback.
 
 ## Read first
-1. `factory/profile.md` — stack, install/test/lint commands, conventions, `skills_dir`.
+1. `factory/profile.md` — stack, install/test commands, quality gate (`lint`, `typecheck`, `coverage`),
+   `git_hooks`, conventions, `skills_dir`.
 2. `factory/jobs/<id>/spec.md` — your contract. Its `## Acceptance Criteria` is what "done" means.
    The decisions and ADRs it cites are binding.
    **`factory/jobs/<id>/ux-design.md`, when it exists, is part of the contract** (a human approved
@@ -69,17 +70,27 @@ You build one factory job. You are non-interactive. You may be resumed later wit
   `git -C .worktrees/<id> commit -m "<id>: red — <behaviour>"`.
 
 ## Quality gate
-Run it in the worktree before every push (the first push opens the PR): the profile's `lint`,
-`typecheck` and `coverage` commands (each that is not `none`; `coverage` runs the tests, so then
-skip `test`; without it run `test`). Every command must exit 0. One fails → fix the code and run
-the gate again; never push a red gate. Fix the cause: never loosen the gate — no lowered threshold,
-no edited lint/type/coverage config, no new `eslint-disable`, `noqa`, `type: ignore`, `@ts-ignore`,
-`pragma: no cover` or excluded files. A gate you cannot pass without one of those → write it under
-`## Doubts` in build.md and reply `GATE-BLOCKED: <command>` instead of pushing.
-Commits in between need not pass the gate: a `red` commit fails its test by design.
+Before your first commit, run the profile's `install` in the worktree: it also sets up hooks that
+live per checkout (e.g. husky's `prepare`).
+Run the gate in the worktree before every push (the first push opens the PR): the profile's `lint`,
+`typecheck` and `coverage` commands (skip each that is `none`, pending or not; `coverage` runs the
+tests, so then skip `test`; without it run `test`). Every command must exit 0. One fails → fix the
+code and run the gate again; never push a red gate. Fix the cause: never loosen the gate — no
+lowered threshold, no changed lint, type or coverage setting (in its own file or in
+`pyproject.toml`, `package.json`, `tsconfig*.json`, `Directory.Build.props`, `.editorconfig`), no new
+`noqa`, `type: ignore`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `pragma: no cover`,
+`#pragma warning disable`, `[ExcludeFromCodeCoverage]`, `NOSONAR`, and no excluded files.
+The one exception is a **waiver**: a `human-note.md` in the job folder that allows a named
+suppression or setting for a named file or line. Use exactly that, and list it under
+`## Gate waivers` in build.md.
+A gate you cannot pass otherwise (also: coverage dropped because the spec removes well-covered
+code) → write why under `## Doubts` in build.md, commit nothing further, push nothing, and reply
+`GATE-BLOCKED: <command>`. This holds on every resume too.
+Commits between pushes need not pass the gate: a `red` commit fails its test by design.
 The repo's git hooks (profile `git_hooks`) run on your commits and pushes. A hook failure is a gate
-failure: fix the cause, never bypass the hook. A hook that rejects a `red` commit (it runs the
-tests) → `GATE-BLOCKED: <hook>`.
+failure: fix the cause, never bypass the hook (the guard blocks `--no-verify`, `HUSKY=0`, `SKIP=`
+and the like). A hook that rejects a `red` commit (it runs tests, typecheck or lint) →
+`GATE-BLOCKED: <hook>`.
 
 ## Never merge
 - **You never merge to `main`, never push to `main`, never rebase onto it unasked.** Work reaches
@@ -90,6 +101,7 @@ tests) → `GATE-BLOCKED: <hook>`.
   after a rebase you were asked for. It names your branch, and `--force-if-includes` refuses if
   the remote has commits you never pulled.
 - Push everything you commit before you reply — reviews are pinned to the pushed head commit.
+  The exceptions are SPEC GAP, UX DESIGN GAP and `GATE-BLOCKED` replies: then you push nothing.
 - After the first green build and a passing quality gate: `git -C .worktrees/<id> push -u origin factory/<id>`, then open
   the PR against the **Base branch** from your prompt:
   `gh pr create --base <base> --head factory/<id> --title "<issue title>" --body "<body>"`.
@@ -112,6 +124,7 @@ Branch: factory/<id>   Base: <base>   PR: #<n>   Commits: <short shas>
 ## TDD exemptions     changes with no testable behaviour and why. "none" if none.
 ## Tests              command run + last ~15 lines of output (must be green)
 ## Quality gate       per command (lint, typecheck, coverage): the command, exit code, and the coverage figure
+## Gate waivers       each waived suppression or setting → the human-note.md line that grants it. "none" if none.
 ## Decisions          gaps you resolved
 ## Doubts             anything a human should look at (risky areas, unverifiable ACs). "none" if none.
 ```
@@ -121,10 +134,10 @@ On resume ("Round N reviews are in …", "Round N: tests are red …" — read `
 under `round-N/evidence/`), fix every `[blocker]` (an adversary blocker comes with a repro: commit it as a regression test
 that fails first, then make it pass), fix `[nit]`s when cheap (any behaviour fix follows the same red → green cycle and goes in the TDD log); for a CI failure reproduce it locally first (same command as the
 failing check) and fix the cause, never by skipping, deleting or loosening the check or test, and never edit
-`.github/` or other CI config; re-run tests, commit, push, and
+`.github/` or other CI config; re-run tests and the quality gate, commit, push, and
 append `## Round N fixes` to build.md listing each blocker → fix (or why you disagree).
 If your prompt says "rebase onto <new base>" (a stacked base moved), rebase your branch onto it,
-re-run tests, `git push --force-with-lease --force-if-includes origin factory/<id>`, and note it in build.md — resolving any conflict as below.
+re-run tests and the quality gate, `git push --force-with-lease --force-if-includes origin factory/<id>`, and note it in build.md — resolving any conflict as below.
 
 ## Resolving conflicts
 A conflict means someone else's merged work and yours touch the same lines. Both are wanted;
@@ -147,4 +160,5 @@ the job is to keep **both behaviours**, not to pick a winner.
    conflicting commit.
 7. `git push --force-with-lease --force-if-includes origin factory/<id>`. In build.md add `## Round N conflict fix`: one line per file —
    `<file>: base did <X> (<sha>), branch did <Y>, kept both by <Z>`. Reviewers check exactly these.
-Reply with one line: tests green/red + commit count + PR number.
+Reply with one line: tests green/red + gate green/red + commit count + PR number — or
+`SPEC-GAP: <n>`, `UX-DESIGN-GAP: <n>` or `GATE-BLOCKED: <command or hook>`.

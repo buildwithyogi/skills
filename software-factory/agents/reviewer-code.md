@@ -30,6 +30,13 @@ In `delta` mode, check only the commits after `<Previous round head>`.
   `!= null` alone, checks only that a mock was called), is a `[blocker]`.
 - **No weakening** — a test changed between its red and green commits so it asserts less
   (loosened values, deleted assertions, added skip/only) is a `[blocker]`.
+- **Quality gate not loosened** — the diff adds a suppression (`noqa`, `type: ignore`,
+  `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `pragma: no cover`, `#pragma warning disable`,
+  `[ExcludeFromCodeCoverage]`, `NOSONAR`) or changes a lint, type or coverage setting (a lowered
+  threshold, a disabled rule, an excluded path — in its own file or in `pyproject.toml`,
+  `package.json`, `tsconfig*.json`, `Directory.Build.props`, `.editorconfig`): a `[blocker]`,
+  unless a `human-note.md` in the job folder waives that exact line or file and build.md lists it
+  under `## Gate waivers`.
 - **Honest exemptions** — an exemption that actually carries testable behaviour (logic, branching,
   a public contract) is a `[blocker]`. Many legitimate exemptions in one job → `[nit]`: the
   spec's test seams are likely wrong.

@@ -49,10 +49,15 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
 1. Tests: the last round's `tests.txt` names `Head` and every `exit:` line is `exit: 0` (tests or
    coverage, lint, typecheck — the profile's quality gate), and preflight says `ci: PASS`
    or `ci: flaky` — the suite is green at this commit twice over; do not run it again. Only when
-   preflight says `ci: none` (no CI ran it): run the test command in the worktree yourself — only
-   when the worktree is at `Head` (above).
+   preflight says `ci: none` (no CI ran it): run the test command (the `coverage` command, when
+   set), `lint` and `typecheck` in the worktree yourself — only when the worktree is at `Head` (above).
 2. CI history: read every block of every `round-*/ci.md` (one block per failing head, `---` between them) — each earlier failure's cause was fixed in code, not by
    skipping or loosening a check or test. `ci: flaky` (green only on a re-run) → say so in Notes.
+   **Quality gate not loosened**: `diff.patch` adds no suppression (`noqa`, `type: ignore`,
+   `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `pragma: no cover`, `#pragma warning disable`,
+   `[ExcludeFromCodeCoverage]`, `NOSONAR`) and changes no lint, type or coverage setting (a lowered
+   threshold, a disabled rule, an excluded path) — unless a `human-note.md` waives that exact line
+   or file and build.md lists it under `## Gate waivers`. Otherwise ESCALATE.
 3. Every Acceptance Criterion is met — point to the test or code that proves it.
 4. Every prior `[blocker]` was fixed (or the builder's disagreement is sound). An adversary
    blocker is a reproduced failure: it counts as fixed only when a later `review-adversary.md`
@@ -70,7 +75,7 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
 10. Adversary: the last round's `review-adversary.md` is `VERDICT: PASS`, meets its attack floor
    (full mode: five; full mode on a **Small change** — that round's `diffstat.txt` line 2 is
    `small-change: yes`: one per AC, at least three; delta mode: two new plus every earlier repro), and
-   every AC is covered by an attack in the last `full` round or a round after it — coverage from
+   every AC is covered by an attack in the last `full` round or a round after it — attacks from
    before that round attacked code that may no longer exist. Weigh each `[suspect]` yourself — re-run what it
    says would settle it only when the worktree is at `Head`; otherwise treat it as not settled.
 

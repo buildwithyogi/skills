@@ -220,7 +220,7 @@ class SkillRulesTest(unittest.TestCase):
         self.assertIn("two new attacks", adv)  # lighter delta rounds
         self.assertNotIn("three new", adv)
         # delta rounds need not re-cover ACs; a full round does (the code may have been rewritten)
-        self.assertIn("coverage since the last `full` round counts", adv)
+        self.assertIn("AC attack coverage since the last `full` round counts", adv)
         self.assertIn("Last full round: <n>", self.skill)  # the adversary is told which round that was
         self.assertIn("`Last full round: <n>` in your prompt", adv)
         self.assertIn("In\n  a `full` round every AC needs an attack in this round", adv)
@@ -326,49 +326,106 @@ class SkillRulesTest(unittest.TestCase):
         for name in ("reviewer-code", "reviewer-security"):
             self.assertNotIn("plain-writing", read("agents", name + ".md"), name)
 
+    def _setup_para(self, title):
+        """One bold-titled paragraph of setup step 4, up to the next bold title."""
+        body = self.skill.split("**%s**" % title, 1)[1]
+        return re.split(r"\n\s+\*\*[A-Z][^*]+\*\*", body, 1)[0]
+
     def test_profile_has_quality_gate_fields(self):
         profile = self.skill.split("# Repo profile")[1].split("```")[0]
-        for field in ("lint:", "typecheck:", "coverage:"):
-            self.assertIn(field, profile, field)
-        self.assertIn("80", profile)
+        for field in ("lint:", "typecheck:", "coverage:", "git_hooks:"):
+            self.assertIn("\n   " + field, profile, field)
+        self.assertIn("default 80% lines", profile)
+        self.assertIn("pending factory/setup PR #<n>", profile)
 
-    def test_builder_runs_quality_gate_before_pr(self):
+    def test_builder_runs_quality_gate_before_every_push(self):
         b = read("agents", "builder.md")
-        gate = b.index("## Quality gate")
-        self.assertLess(gate, b.index("gh pr create"))
-        section = b[gate:].split("\n## ", 1)[0]
-        for cmd in ("`lint`", "`typecheck`", "`coverage`"):
+        section = b.split("## Quality gate\n", 1)[1].split("\n## ", 1)[0]
+        for cmd in ("`lint`", "`typecheck`", "`coverage`", "`install`"):
             self.assertIn(cmd, section, cmd)
         self.assertIn("before every push", section)
+        self.assertIn("never push a red gate", section)
         self.assertIn("never loosen", section)
-        self.assertIn("## Quality gate", b.split("## Output")[1])  # build.md records it
+        self.assertIn("on every resume", section)
+        self.assertIn("waiver", section)
+        self.assertIn("GATE-BLOCKED", section)
+        for out in ("## Quality gate", "## Gate waivers"):
+            self.assertIn(out, b.split("## Output")[1], out)
+        self.assertIn("GATE-BLOCKED", b.split("Reply with one line")[1])
+        self.assertIn("push nothing", b.split("Push everything you commit")[1].split("\n- ")[0])
+
+    def test_suppression_lists_agree(self):
+        marks = ("noqa", "type: ignore", "@ts-ignore", "@ts-expect-error", "eslint-disable",
+                 "pragma: no cover", "#pragma warning disable", "[ExcludeFromCodeCoverage]", "NOSONAR")
+        for name in ("builder", "reviewer-code", "approver"):
+            text = read("agents", name + ".md")
+            for m in marks:
+                self.assertIn("`%s`" % m, text, (name, m))
+            self.assertIn("## Gate waivers", text, name)
+
+    def test_gate_blocked_routes_on_any_reply(self):
+        self.assertIn("Reply `GATE-BLOCKED", self.skill)
+        rule = self.skill.split("Reply `GATE-BLOCKED")[1].split("\n   - ")[0]
+        self.assertIn("on any builder reply", rule)
+        self.assertIn("flag", rule)
+        flag = self.skill.split("### Flagging")[1].split("\n### ")[0]
+        self.assertIn("No PR yet", flag)
+        self.assertIn("waiver", flag)
 
     def test_round_runs_quality_gate(self):
         step = self.skill.split("2. *Tests, once.*")[1].split("3. *Inputs, once")[0]
         for cmd in ("`lint`", "`typecheck`", "`coverage`"):
             self.assertIn(cmd, step, cmd)
+        self.assertIn("0 only when every\n      command exited 0", step)
+        self.assertIn("status --porcelain", step)
+        epic = self.skill.split("epic-tests.txt`")[0].rsplit("\n1. ", 1)[1]
+        for cmd in ("`lint`", "`typecheck`", "`coverage`"):
+            self.assertIn(cmd, epic, cmd)
+        approver = read("agents", "approver.md")
+        self.assertIn("every `exit:` line is `exit: 0`", approver)
+        self.assertIn("`lint` and `typecheck` in the worktree yourself", approver.replace("\n   ", " "))
 
     def test_setup_recommends_gate_tools_per_stack(self):
-        gate = self.skill.split("**Quality gate** (`lint`")[1].split("**Git hooks**")[0]
-        for tool in ("ruff", "mypy", "pytest-cov", "eslint", "tsc --noEmit", "@vitest/coverage-v8",
-                     "dotnet format --verify-no-changes", "-warnaserror", "coverlet"):
+        gate = self._setup_para("Quality gate")
+        for tool in ("ruff check", "mypy", "--cov=<package>", "eslint", "tsc --noEmit",
+                     "@vitest/coverage-v8", "dotnet format <sln> --verify-no-changes",
+                     "-warnaserror", "/p:ThresholdStat=total", "coverlet.msbuild"):
             self.assertIn(tool, gate, tool)
-        self.assertIn("other stack", gate)
+        self.assertIn("Any other stack", gate)
         self.assertIn("WebSearch", gate)
-        self.assertIn("AskUserQuestion", gate)
+        self.assertIn("check-only", gate)
         self.assertIn("factory/setup", gate)
+        verify = self._setup_para("Verify each command")
+        for x in ("status --porcelain", ".gitignore", "coverage figure", "--add-noqa",
+                  "--suppress-all", "minus 2 points", "AskUserQuestion"):
+            self.assertIn(x, verify, x)
 
     def test_setup_offers_git_hooks(self):
-        setup = self.skill.split("**Git hooks**")[1].split("\n   **")[0]
+        setup = self._setup_para("Git hooks")
         for found in (".husky", ".pre-commit-config.yaml", "lefthook", "core.hooksPath", ".git/hooks"):
             self.assertIn(found, setup, found)
         self.assertIn("AskUserQuestion", setup)
-        self.assertIn("secret", setup)
-        self.assertIn("pre-push", setup)
-        self.assertIn("red", setup)  # tests in pre-commit would block TDD red commits
-        self.assertIn("factory/setup", setup)
-        self.assertIn("flag it for human", setup)
-        self.assertIn("git_hooks:", self.skill.split("# Repo profile")[1].split("```")[0])
+        pre_commit = setup.split("- pre-commit = ")[1].split("\n   - pre-push")[0]
+        self.assertIn("secret scan", pre_commit)
+        for gate in ("`lint`", "`typecheck`", "`coverage`"):
+            self.assertNotIn(gate, pre_commit, gate)
+            self.assertIn(gate, setup.split("- pre-push = ")[1].split("\n")[0], gate)
+        self.assertIn("gitleaks git --pre-commit --staged", setup)
+        self.assertNotIn("gitleaks protect", self.skill)
+        self.assertIn("`red` commit", setup)
+        self.assertIn("--allow-missing-config", setup)
+        self.assertIn("flag it for human review", setup)
+        self.assertIn("pending factory/setup PR #<n>", setup)
+        merged = self._setup_para("Setup PR merged")
+        for x in ("pre-commit install", "core.hooksPath .githooks", "pending", "never open a second"):
+            self.assertIn(x, merged, x)
+        self.assertIn("**Pending setup.**", self.skill.split("### `run`")[1].split("2. **Promote.**")[0])
+
+    def test_gate_and_hook_configs_are_risk_paths(self):
+        profile = self.skill.split("# Repo profile")[1].split("```")[0]
+        for g in ("**/ruff.toml", "**/.coveragerc", "**/eslint.config.*", ".husky/**",
+                  ".pre-commit-config.yaml"):
+            self.assertIn(g, profile, g)
 
     def test_plugin_manifest(self):
         m = json.loads(read(".claude-plugin", "plugin.json"))
