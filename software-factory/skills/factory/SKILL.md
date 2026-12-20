@@ -270,6 +270,7 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    typecheck: <cmd or none>         # quality gate, e.g. tsc --noEmit, mypy ., dotnet build -warnaserror
    coverage: <cmd or none>          # quality gate: runs the tests and exits non-zero below the threshold (default 80% lines),
                                     # e.g. pytest --cov --cov-fail-under=80, vitest run --coverage --coverage.thresholds.lines=80
+   git_hooks: <framework: what runs at pre-commit / pre-push, or none>   # builder: a hook failure is a gate failure
    has_ui: <yes|no|undecided>
    ux_design_system: <paths/URLs of the UX design system, or none>   # read by ux-designer, builder, reviewer-code
    max_parallel: 3
@@ -318,6 +319,20 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    threshold is in the command (it must fail by exit code). Run each once on `main`. One that
    fails there already would fail every job → show the result and ask (AskUserQuestion): fix
    `main` first / use the current figure as the threshold / `none`. Confirm all three with the user.
+   **Git hooks** (after the quality gate; it reuses its commands). Look for hooks that exist:
+   `.husky/`, `.pre-commit-config.yaml`, `lefthook.yml`, `.overcommit.yml`, `simple-git-hooks` in
+   `package.json`, `git config core.hooksPath`, and non-`.sample` files in `.git/hooks/` (local only,
+   not shared). Read what each runs at pre-commit and pre-push. Show it and ask (AskUserQuestion):
+   add or complete the hooks as a PR (recommended) / keep what exists / none. The hooks:
+   pre-commit = `lint`, `typecheck` and a staged-file secret scan (`gitleaks protect --staged`, or
+   the framework's own secret hook, e.g. `detect-secrets`, `detect-private-key`); pre-push =
+   `coverage` (or `test`). Never put the tests in pre-commit: they would block the builder's TDD
+   `red` commits, and the guard blocks `--no-verify`. An existing pre-commit that runs tests → say
+   so and offer to move them to pre-push. Use the framework the repo has; none → the stack's usual
+   one (husky for Node, pre-commit for Python), else `.githooks/` scripts plus a README line
+   `git config core.hooksPath .githooks`. Only add or change hook entries; never drop an existing
+   one. Ship it as a PR from branch `factory/setup` (with the settings file when both are accepted)
+   and flag it for human review (it is config). Record the result in `git_hooks`.
    **UX design system** (when `has_ui: yes`): look for `docs/ux-design-system.md`, `docs/design-system*`, token/theme files
    (`tokens.*`, `theme.*`, `tailwind.config.*`, CSS custom-property files), a component library in
    the manifest (MUI, Chakra, Radix, shadcn, Ant, a workspace UI package) and Storybook

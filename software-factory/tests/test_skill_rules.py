@@ -348,6 +348,18 @@ class SkillRulesTest(unittest.TestCase):
         for cmd in ("`lint`", "`typecheck`", "`coverage`"):
             self.assertIn(cmd, step, cmd)
 
+    def test_setup_offers_git_hooks(self):
+        setup = self.skill.split("**Git hooks**")[1].split("\n   **")[0]
+        for found in (".husky", ".pre-commit-config.yaml", "lefthook", "core.hooksPath", ".git/hooks"):
+            self.assertIn(found, setup, found)
+        self.assertIn("AskUserQuestion", setup)
+        self.assertIn("secret", setup)
+        self.assertIn("pre-push", setup)
+        self.assertIn("red", setup)  # tests in pre-commit would block TDD red commits
+        self.assertIn("factory/setup", setup)
+        self.assertIn("flag it for human", setup)
+        self.assertIn("git_hooks:", self.skill.split("# Repo profile")[1].split("```")[0])
+
     def test_plugin_manifest(self):
         m = json.loads(read(".claude-plugin", "plugin.json"))
         self.assertEqual(m["name"], "software-factory")

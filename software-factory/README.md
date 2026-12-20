@@ -44,7 +44,7 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
 ## What setup creates in your project (`factory/`)
 | Path | What |
 |---|---|
-| `profile.md` | repo profile (stack, test cmd, quality gate `lint`/`typecheck`/`coverage` (default 80%), conventions, `risk_globs`, `no_ci`, skills dir) — written by setup |
+| `profile.md` | repo profile (stack, test cmd, quality gate `lint`/`typecheck`/`coverage` (default 80%), `git_hooks`, conventions, `risk_globs`, `no_ci`, skills dir) — written by setup |
 | `board.json` | job state; written only by the state script (`factory.py`), which refuses illegal moves; drives the dashboard |
 | `events.jsonl`, `metrics.json` | append-only log of every state change; rounds / cycle time / escalation / flaky rates |
 | `run.lock/` | present while a factory run is in progress (one scheduler per repo) |

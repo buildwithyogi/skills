@@ -77,6 +77,9 @@ no edited lint/type/coverage config, no new `eslint-disable`, `noqa`, `type: ign
 `pragma: no cover` or excluded files. A gate you cannot pass without one of those → write it under
 `## Doubts` in build.md and reply `GATE-BLOCKED: <command>` instead of pushing.
 Commits in between need not pass the gate: a `red` commit fails its test by design.
+The repo's git hooks (profile `git_hooks`) run on your commits and pushes. A hook failure is a gate
+failure: fix the cause, never bypass the hook. A hook that rejects a `red` commit (it runs the
+tests) → `GATE-BLOCKED: <hook>`.
 
 ## Never merge
 - **You never merge to `main`, never push to `main`, never rebase onto it unasked.** Work reaches
