@@ -316,7 +316,20 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    list with the user in the same question.
    **Quality gate** (`lint`, `typecheck`, `coverage`): detect each from the manifest scripts,
    `Makefile`, lint/type configs and the coverage tool the stack uses; build `coverage` so the
-   threshold is in the command (it must fail by exit code). Run each once on `main`. One that
+   threshold is in the command (it must fail by exit code). The repo has no tool for one of them
+   → recommend the stack's usual tool:
+
+   | Stack | lint | typecheck | coverage |
+   |---|---|---|---|
+   | Python | `ruff check .` (+ `ruff format --check .`) | `mypy .` (or `pyright`) | `pytest --cov --cov-fail-under=80` (`pytest-cov`) |
+   | TypeScript / JavaScript | `eslint .` (typescript-eslint) | `tsc --noEmit` (TS only) | `vitest run --coverage --coverage.thresholds.lines=80` (`@vitest/coverage-v8`), or `jest --coverage --coverageThreshold='{"global":{"lines":80}}'` |
+
+   Any other stack → do not guess: ask the user (AskUserQuestion) which lint, typecheck and
+   coverage tools to use, offering that ecosystem's common choices and `none`. Tools the user
+   accepts are added (dev dependency + minimal config) in the `factory/setup` PR, flagged for human
+   review — never committed to `main`. Until that PR merges, the new tool's field stays `none`
+   (job branches start from `main`, which lacks it); re-run setup after the merge to fill it in.
+   Run each once on `main` (a new tool: on the `factory/setup` branch). One that
    fails there already would fail every job → show the result and ask (AskUserQuestion): fix
    `main` first / use the current figure as the threshold / `none`. Confirm all three with the user.
    **Git hooks** (after the quality gate; it reuses its commands). Look for hooks that exist:

@@ -348,6 +348,14 @@ class SkillRulesTest(unittest.TestCase):
         for cmd in ("`lint`", "`typecheck`", "`coverage`"):
             self.assertIn(cmd, step, cmd)
 
+    def test_setup_recommends_gate_tools_per_stack(self):
+        gate = self.skill.split("**Quality gate** (`lint`")[1].split("**Git hooks**")[0]
+        for tool in ("ruff", "mypy", "pytest-cov", "eslint", "tsc --noEmit", "@vitest/coverage-v8"):
+            self.assertIn(tool, gate, tool)
+        self.assertIn("other stack", gate)
+        self.assertIn("AskUserQuestion", gate)
+        self.assertIn("factory/setup", gate)
+
     def test_setup_offers_git_hooks(self):
         setup = self.skill.split("**Git hooks**")[1].split("\n   **")[0]
         for found in (".husky", ".pre-commit-config.yaml", "lefthook", "core.hooksPath", ".git/hooks"):
