@@ -20,9 +20,11 @@ Blocks (exit 2, reason on stderr):
     a branch other than factory/*; --force-with-lease without --force-if-includes or a
     <branch>:<full sha> pin (a background fetch would let it clobber commits it never saw)
   - --no-verify on git commit / git push
-  - skipping git hooks: HUSKY=0, SKIP=, LEFTHOOK=0, PRE_COMMIT_ALLOW_NO_CONFIG=… on a commit/push
-    or exported, `git -c core.hooksPath=…`, and `git config core.hooksPath` (setup may set it to
-    the repo's own hooks folder; agents never)
+  - skipping git hooks: HUSKY=0, SKIP=, LEFTHOOK=0, PRE_COMMIT_ALLOW_NO_CONFIG=, GIT_CONFIG_KEY_n=
+    core.hooksPath on a git command or exported; `git -c`/`--config-env` core.hooksPath; unsetting
+    it, or setting it (setup may set it to the repo's own hooks folder; agents never);
+    `pre-commit uninstall`; rm/mv/chmod/`git rm` of a hook file or folder
+  - the same rules inside `bash -c '…'` (and sh/zsh/dash), and for git called by path (/usr/bin/git)
   - gh pr merge from a factory agent (only the orchestrator merges)
   - gh pr merge by the orchestrator without --squash + --match-head-commit, or with --admin
   - merging or editing branch protection through `gh api`
@@ -55,11 +57,16 @@ def tokens(segment):
         return segment.split()
 
 
+def git_at(toks):
+    """Index of the git executable (`git`, or a path such as /usr/bin/git), else None."""
+    return next((i for i, t in enumerate(toks) if t == "git" or t.endswith("/git")), None)
+
+
 def git_sub(toks):
     """Return (subcommand, args after it) for a git invocation, else (None, [])."""
-    if "git" not in toks:
+    if git_at(toks) is None:
         return None, []
-    i = toks.index("git") + 1
+    i = git_at(toks) + 1
     while i < len(toks):
         t = toks[i]
         if t in ("-C", "-c", "--git-dir", "--work-tree"):
@@ -89,9 +96,9 @@ def join(cwd, path):
 
 def git_cwd(toks, cwd):
     """The directory a git invocation runs in: its -C (relative to cwd), else cwd."""
-    if "git" not in toks:
+    if git_at(toks) is None:
         return cwd
-    t = toks[toks.index("git") + 1:]
+    t = toks[git_at(toks) + 1:]
     for i, tok in enumerate(t[:-1]):
         if tok == "-C":
             cwd = join(cwd, t[i + 1])
@@ -233,33 +240,60 @@ def picks_side(sub, args):
 
 
 HOOK_SKIP_ENV = re.compile(
-    r"(HUSKY|SKIP|LEFTHOOK|LEFTHOOK_EXCLUDE|PRE_COMMIT_ALLOW_NO_CONFIG|SKIP_SIMPLE_GIT_HOOKS)=")
+    r"(HUSKY=0|HUSKY=false|SKIP=|LEFTHOOK=0|LEFTHOOK=false|LEFTHOOK_EXCLUDE=|"
+    r"PRE_COMMIT_ALLOW_NO_CONFIG=|SKIP_SIMPLE_GIT_HOOKS=|GIT_CONFIG_KEY_\d+=core\.hookspath)", re.I)
 HOOKS_PATHS_SETUP_MAY_SET = (".githooks", ".husky", ".husky/_")
+HOOK_FILES = (".husky", ".githooks", ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml",
+              ".lefthook", ".overcommit.yml")
 HOOK_SKIP = "skipping the repo's git hooks is not allowed; fix what the hook reports"
 
 
+def is_hook_path(arg):
+    parts = arg.replace("\\", "/").split("/")
+    return any(p in HOOK_FILES for p in parts) or ".git/hooks" in "/".join(parts)
+
+
 def skips_hooks(toks, sub, args, is_agent):
-    """A hook bypass: a skip variable, `-c core.hooksPath=…`, or repointing core.hooksPath."""
+    """A hook bypass: a skip variable, `-c`/`--config-env` core.hooksPath, repointing or unsetting
+    core.hooksPath, uninstalling the hooks, or deleting/disabling a hook file."""
     if toks[:1] == ["export"] and any(HOOK_SKIP_ENV.match(t) for t in toks[1:]):
         return HOOK_SKIP
-    if sub not in ("commit", "push", "config"):
+    if toks[:2] == ["pre-commit", "uninstall"]:
+        return HOOK_SKIP
+    if toks[:1] and os.path.basename(toks[0]) in ("rm", "unlink", "mv", "chmod") and any(
+            is_hook_path(t) for t in toks[1:] if not t.startswith("-")):
+        return HOOK_SKIP
+    g = git_at(toks)
+    if g is None:
         return None
-    head = toks[:toks.index("git")]
-    if sub in ("commit", "push") and any(HOOK_SKIP_ENV.match(t) for t in head):
+    if sub == "rm" and any(is_hook_path(t) for t in args if not t.startswith("-")):
         return HOOK_SKIP
-    pre = toks[toks.index("git") + 1:len(toks) - len(args) - 1]
-    if any(a == "-c" and b.lower().startswith("core.hookspath") for a, b in zip(pre, pre[1:])):
+    if any(HOOK_SKIP_ENV.match(t) for t in toks[:g]):
         return HOOK_SKIP
+    pre = toks[g + 1:len(toks) - len(args) - 1]
+    for a, b in zip(pre, pre[1:] + [""]):
+        low = a.lower()
+        if (a == "-c" and b.lower().startswith("core.hookspath")) or low.startswith(
+                "--config-env=core.hookspath") or (a == "--config-env" and b.lower().startswith("core.hookspath")):
+            return HOOK_SKIP
     keys = [i for i, a in enumerate(args) if a.lower() == "core.hookspath"]
-    if sub == "config" and keys and any(a.startswith("--unset") for a in args):
-        return HOOK_SKIP
-    if sub == "config" and keys and keys[0] + 1 < len(args):  # a write; a read names no value
-        if is_agent or args[keys[0] + 1] not in HOOKS_PATHS_SETUP_MAY_SET:
-            return "only setup sets core.hooksPath, and only to the repo's own hooks folder"
+    if sub == "config" and keys:
+        if args[0] == "unset" or any(a.startswith("--unset") for a in args):
+            return HOOK_SKIP
+        if keys[0] + 1 < len(args):  # a write; a read names no value
+            if is_agent or args[keys[0] + 1] not in HOOKS_PATHS_SETUP_MAY_SET:
+                return "only setup sets core.hooksPath, and only to the repo's own hooks folder"
     return None
 
 
+SHELLS = ("bash", "sh", "zsh", "dash")
+
+
 def check_segment(toks, is_agent, cwd=None):
+    if toks and os.path.basename(toks[0]) in SHELLS and "-c" in toks[:-1]:
+        reason = check(toks[toks.index("-c") + 1], is_agent, cwd)  # `bash -c '<command>'`
+        if reason:
+            return reason
     sub, args = git_sub(toks)
     if picks_side(sub, args):
         return SIDE_PICK

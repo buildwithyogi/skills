@@ -80,9 +80,14 @@ lowered threshold, no changed lint, type or coverage setting (in its own file or
 `pyproject.toml`, `package.json`, `tsconfig*.json`, `Directory.Build.props`, `.editorconfig`), no new
 `noqa`, `type: ignore`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `pragma: no cover`,
 `#pragma warning disable`, `[ExcludeFromCodeCoverage]`, `NOSONAR`, and no excluded files.
-The one exception is a **waiver**: a `human-note.md` in the job folder that allows a named
-suppression or setting for a named file or line. Use exactly that, and list it under
-`## Gate waivers` in build.md.
+Not loosening: a suppression that is not new against the base (the base already had it on
+that line, which the diff moves or edits), removing entries from `eslint-suppressions.json`
+(pruning violations now fixed), and a setting change that spec.md's acceptance criteria ask
+for (a risk path, so a human still sees it).
+The one exception is a **waiver**: a `round-*/human-note.md` that allows a named suppression or
+setting for a named file or line. Use exactly that, and list it under `## Gate waivers` in build.md.
+Your prompt may add `Gate: also run <cmd>.` (a ticket that makes a pending gate command pass): run
+it with the gate, and it must exit 0 too.
 A gate you cannot pass otherwise (also: coverage dropped because the spec removes well-covered
 code) → write why under `## Doubts` in build.md, commit nothing further, push nothing, and reply
 `GATE-BLOCKED: <command>`. This holds on every resume too.
@@ -109,7 +114,8 @@ and the like). A hook that rejects a `red` commit (it runs tests, typecheck or l
   only auto-closes on merge to the default branch; the orchestrator closes it after retargeting)
   + a line `Base: <base>`. Print the PR number in your reply.
 - On later rounds (resumed), commit and `git -C .worktrees/<id> push origin factory/<id>`; do not open a
-  new PR. Always name the branch — the guard blocks a bare `git push`, which goes wherever git
+  new PR — unless there is no PR yet (your first build stopped with `GATE-BLOCKED`): then open it
+  as above and print its number. Always name the branch — the guard blocks a bare `git push`, which goes wherever git
   config says.
 - If the push or `gh` fails (auth, no remote), stop and report it in build.md and your reply.
 
@@ -152,7 +158,7 @@ the job is to keep **both behaviours**, not to pick a winner.
 4. Generated files (lockfiles, snapshots, built catalogs, anything with a "generated" header):
    never hand-merge. Take the base's version, then re-run the generator / package manager so your
    change is re-applied on top.
-5. Re-run the full test suite, not just your tests — a clean textual merge can still be a semantic
+5. Re-run the full test suite and the quality gate, not just your tests — a clean textual merge can still be a semantic
    conflict. If the base's change broke an assumption your code makes, fix your code and add a test
    that covers the combination.
 6. Can't keep both (the base's change contradicts your spec, or touches auth/migrations/CI you

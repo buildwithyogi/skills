@@ -334,7 +334,7 @@ class SkillRulesTest(unittest.TestCase):
     def test_profile_has_quality_gate_fields(self):
         profile = self.skill.split("# Repo profile")[1].split("```")[0]
         for field in ("lint:", "typecheck:", "coverage:", "git_hooks:"):
-            self.assertIn("\n   " + field, profile, field)
+            self.assertRegex(profile, r"\n\s+" + field, field)
         self.assertIn("default 80% lines", profile)
         self.assertIn("pending factory/setup PR #<n>", profile)
 
@@ -376,8 +376,7 @@ class SkillRulesTest(unittest.TestCase):
         step = self.skill.split("2. *Tests, once.*")[1].split("3. *Inputs, once")[0]
         for cmd in ("`lint`", "`typecheck`", "`coverage`"):
             self.assertIn(cmd, step, cmd)
-        self.assertIn("0 only when every\n      command exited 0", step)
-        self.assertIn("status --porcelain", step)
+        self.assertIn("0 only when every command exited 0", re.sub(r"\s+", " ", step))
         epic = self.skill.split("epic-tests.txt`")[0].rsplit("\n1. ", 1)[1]
         for cmd in ("`lint`", "`typecheck`", "`coverage`"):
             self.assertIn(cmd, epic, cmd)
@@ -426,6 +425,64 @@ class SkillRulesTest(unittest.TestCase):
         for g in ("**/ruff.toml", "**/.coveragerc", "**/eslint.config.*", ".husky/**",
                   ".pre-commit-config.yaml"):
             self.assertIn(g, profile, g)
+
+    def test_rework_without_pr_opens_it(self):
+        rework = self.skill.split("### `rework <job-id> <note>`")[1].split("\n## ")[0]
+        self.assertIn("No PR yet", rework)
+        self.assertIn("open the PR", rework)
+        self.assertIn("F set <id> pr=<n>", rework)
+        b = read("agents", "builder.md")
+        self.assertIn("no PR yet", b.split("On later rounds (resumed)")[1].split("\n- ")[0])
+
+    def test_gate_blocked_with_pr_offers_only_rework(self):
+        flag = self.skill.split("### Flagging")[1].split("\n### ")[0]
+        self.assertIn("A `GATE-BLOCKED` job", flag)
+        self.assertIn("only `/factory rework", flag.split("A `GATE-BLOCKED` job")[1])
+
+    def test_waiver_lives_in_round_folder(self):
+        for name in ("builder", "reviewer-code", "approver"):
+            text = read("agents", name + ".md")
+            self.assertNotIn("`human-note.md` in the job folder", text, name)
+        self.assertIn("round-*/human-note.md", read("agents", "builder.md"))
+
+    def test_spec_required_gate_changes_and_baselines_are_not_loosening(self):
+        for name in ("builder", "reviewer-code", "approver"):
+            text = read("agents", name + ".md").replace("\n", " ")
+            for x in ("spec.md", "new against the base", "eslint-suppressions.json"):
+                self.assertIn(x, text, (name, x))
+        self.assertIn("--pass-on-unpruned-suppressions", self._setup_para("Verify each command"))
+
+    def test_pending_marker_carries_its_command(self):
+        profile = self.skill.split("# Repo profile")[1].split("```")[0]
+        self.assertIn("pending factory/setup PR #<n>: <cmd>", profile)
+        merged = self._setup_para("Setup PR merged")
+        for x in ("only the fields that name that PR", "verify", "promoted after", "rebase"):
+            self.assertIn(x, merged, x)
+        hooks = self._setup_para("Git hooks")
+        self.assertIn("never a pending one", hooks)
+        self.assertIn("pending #<issue>: <cmd>", self.skill)
+        build = self.skill.split("**Build.** `F transition <id> build`")[1].split("\n   - Reply")[0]
+        self.assertIn("Gate:", build)
+        self.assertIn("Gate:", read("agents", "builder.md"))
+
+    def test_every_worktree_that_pushes_runs_install(self):
+        self.assertIn("worktree that pushes", self._setup_para("Git hooks"))
+
+    def test_gate_change_check_is_on_tracked_files_and_stops_the_run(self):
+        step = self.skill.split("2. *Tests, once.*")[1].split("3. *Inputs, once")[0]
+        self.assertIn("diff HEAD", step)
+        self.assertNotIn("status --porcelain", step)
+        self.assertIn("stop the run", step)
+        epic = self.skill.split("Each ticket was verified alone")[1].split("\n2. Spawn")[0]
+        self.assertIn("diff HEAD", epic)
+
+    def test_dotnet_several_test_projects(self):
+        self.assertIn("several test projects", self._setup_para("Quality gate"))
+
+    def test_conflict_resolution_runs_the_gate(self):
+        b = read("agents", "builder.md")
+        step5 = b.split("## Resolving conflicts")[1].split("\n5. ")[1].split("\n6. ")[0]
+        self.assertIn("quality gate", step5)
 
     def test_plugin_manifest(self):
         m = json.loads(read(".claude-plugin", "plugin.json"))

@@ -48,9 +48,24 @@ class CheckTest(unittest.TestCase):
                     "export HUSKY=0 && git commit -m x",
                     "git -c core.hooksPath=/dev/null commit -m x",
                     "git -c core.hooksPath=/dev/null push origin factory/1-x",
-                    "git config core.hooksPath /dev/null", "git config --unset core.hooksPath"):
+                    "git config core.hooksPath /dev/null", "git config --unset core.hooksPath",
+                    "git config unset core.hooksPath", "git config set core.hooksPath /tmp/x",
+                    "git --config-env=core.hooksPath=X commit -m x",
+                    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git commit -m x",
+                    "bash -c 'HUSKY=0 git commit -m x'", "sh -c \"git commit --no-verify -m x\"",
+                    "/usr/bin/git commit --no-verify -m x", "/usr/bin/git push origin main",
+                    "pre-commit uninstall", "rm .git/hooks/pre-push", "rm -rf .husky",
+                    "git rm -r .husky", "git -C .worktrees/1-x rm .pre-commit-config.yaml",
+                    "rm lefthook.yml", "chmod -x .githooks/pre-push"):
             self.assertTrue(self.blocked(cmd), cmd)
-        self.assertFalse(self.blocked("git commit -m 'HUSKY=0 is blocked'"))
+        # agents never set core.hooksPath, not even to the repo's own folder
+        self.assertTrue(self.blocked("git config core.hooksPath .githooks", agent=True))
+        for ok in ("git commit -m 'HUSKY=0 is blocked'", "HUSKY=1 git commit -m x",
+                   "bash -c 'make test'", "rm -rf coverage", "git rm src/old.py",
+                   "pre-commit run --all-files"):
+            self.assertFalse(self.blocked(ok), ok)
+        # setup may remove a hook entry it replaces; agents never do
+        self.assertFalse(self.blocked("pre-commit install --allow-missing-config", agent=False))
         self.assertFalse(self.blocked("SKIP=x make test"))
         # setup (the orchestrator) turns on .githooks; agents never touch hooksPath
         self.assertFalse(self.blocked("git config core.hooksPath .githooks", agent=False))

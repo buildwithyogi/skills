@@ -35,8 +35,11 @@ In `delta` mode, check only the commits after `<Previous round head>`.
   `[ExcludeFromCodeCoverage]`, `NOSONAR`) or changes a lint, type or coverage setting (a lowered
   threshold, a disabled rule, an excluded path — in its own file or in `pyproject.toml`,
   `package.json`, `tsconfig*.json`, `Directory.Build.props`, `.editorconfig`): a `[blocker]`,
-  unless a `human-note.md` in the job folder waives that exact line or file and build.md lists it
-  under `## Gate waivers`.
+  unless a `round-*/human-note.md` waives that exact line or file and build.md lists it under
+  `## Gate waivers`. Not loosening: a suppression that is not new against the base (the base already had it on
+  that line, which the diff moves or edits), removing entries from `eslint-suppressions.json`
+  (pruning violations now fixed), and a setting change that spec.md's acceptance criteria ask
+  for (a risk path, so a human still sees it).
 - **Honest exemptions** — an exemption that actually carries testable behaviour (logic, branching,
   a public contract) is a `[blocker]`. Many legitimate exemptions in one job → `[nit]`: the
   spec's test seams are likely wrong.
