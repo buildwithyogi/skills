@@ -58,6 +58,16 @@ class CheckTest(unittest.TestCase):
                     "git rm -r .husky", "git -C .worktrees/1-x rm .pre-commit-config.yaml",
                     "rm lefthook.yml", "chmod -x .githooks/pre-push"):
             self.assertTrue(self.blocked(cmd), cmd)
+        # a token that merely ends in /git (an env value) is not the git executable
+        for cmd in ("GIT_DIR=/x/git git push origin main", "FOO=a/git git commit --no-verify -m x",
+                    "bash -lc 'git commit --no-verify -m x'", "bash -ec 'git push origin main'",
+                    "bash -lc \"bash -c 'HUSKY=0 git commit -m x'\""):
+            self.assertTrue(self.blocked(cmd, agent=False), cmd)
+        # setup (the orchestrator) writes, moves and chmods hook files; agents never do
+        for cmd in ("chmod +x .githooks/pre-push", "mv .husky/pre-commit .husky/pre-push",
+                    "rm .githooks/pre-commit"):
+            self.assertFalse(self.blocked(cmd, agent=False), cmd)
+            self.assertTrue(self.blocked(cmd, agent=True), cmd)
         # agents never set core.hooksPath, not even to the repo's own folder
         self.assertTrue(self.blocked("git config core.hooksPath .githooks", agent=True))
         for ok in ("git commit -m 'HUSKY=0 is blocked'", "HUSKY=1 git commit -m x",

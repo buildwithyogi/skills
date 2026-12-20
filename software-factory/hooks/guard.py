@@ -23,7 +23,8 @@ Blocks (exit 2, reason on stderr):
   - skipping git hooks: HUSKY=0, SKIP=, LEFTHOOK=0, PRE_COMMIT_ALLOW_NO_CONFIG=, GIT_CONFIG_KEY_n=
     core.hooksPath on a git command or exported; `git -c`/`--config-env` core.hooksPath; unsetting
     it, or setting it (setup may set it to the repo's own hooks folder; agents never);
-    `pre-commit uninstall`; rm/mv/chmod/`git rm` of a hook file or folder
+    `pre-commit uninstall`; rm/mv/chmod/`git rm` of a hook file or folder by an agent (setup
+    writes and moves hooks)
   - the same rules inside `bash -c '…'` (and sh/zsh/dash), and for git called by path (/usr/bin/git)
   - gh pr merge from a factory agent (only the orchestrator merges)
   - gh pr merge by the orchestrator without --squash + --match-head-commit, or with --admin
@@ -59,7 +60,8 @@ def tokens(segment):
 
 def git_at(toks):
     """Index of the git executable (`git`, or a path such as /usr/bin/git), else None."""
-    return next((i for i, t in enumerate(toks) if t == "git" or t.endswith("/git")), None)
+    return next((i for i, t in enumerate(toks)
+                 if "=" not in t and os.path.basename(t) == "git"), None)
 
 
 def git_sub(toks):
@@ -260,13 +262,13 @@ def skips_hooks(toks, sub, args, is_agent):
         return HOOK_SKIP
     if toks[:2] == ["pre-commit", "uninstall"]:
         return HOOK_SKIP
-    if toks[:1] and os.path.basename(toks[0]) in ("rm", "unlink", "mv", "chmod") and any(
+    if is_agent and toks[:1] and os.path.basename(toks[0]) in ("rm", "unlink", "mv", "chmod") and any(
             is_hook_path(t) for t in toks[1:] if not t.startswith("-")):
         return HOOK_SKIP
     g = git_at(toks)
     if g is None:
         return None
-    if sub == "rm" and any(is_hook_path(t) for t in args if not t.startswith("-")):
+    if is_agent and sub == "rm" and any(is_hook_path(t) for t in args if not t.startswith("-")):
         return HOOK_SKIP
     if any(HOOK_SKIP_ENV.match(t) for t in toks[:g]):
         return HOOK_SKIP
@@ -290,10 +292,12 @@ SHELLS = ("bash", "sh", "zsh", "dash")
 
 
 def check_segment(toks, is_agent, cwd=None):
-    if toks and os.path.basename(toks[0]) in SHELLS and "-c" in toks[:-1]:
-        reason = check(toks[toks.index("-c") + 1], is_agent, cwd)  # `bash -c '<command>'`
-        if reason:
-            return reason
+    if toks and os.path.basename(toks[0]) in SHELLS:  # `bash -c '<command>'`, also -lc, -ec
+        flag = next((i for i, t in enumerate(toks[:-1]) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", t)), None)
+        if flag is not None:
+            reason = check(toks[flag + 1], is_agent, cwd)
+            if reason:
+                return reason
     sub, args = git_sub(toks)
     if picks_side(sub, args):
         return SIDE_PICK

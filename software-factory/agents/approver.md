@@ -60,8 +60,8 @@ have any doubt, ESCALATE** — a flagged PR costs a human minutes; a bad merge c
    or file and build.md lists it under `## Gate waivers`. Not loosening: a suppression that is not new against the base (the base already had it on
    that line, which the diff moves or edits), removing entries from `eslint-suppressions.json`
    (pruning violations now fixed), and a setting change that spec.md's acceptance criteria ask
-   for (a risk path, so a human still sees it). Otherwise
-   ESCALATE.
+   for — but ESCALATE that one regardless of path: a human approves every gate setting change.
+   Otherwise ESCALATE.
 3. Every Acceptance Criterion is met — point to the test or code that proves it.
 4. Every prior `[blocker]` was fixed (or the builder's disagreement is sound). An adversary
    blocker is a reproduced failure: it counts as fixed only when a later `review-adversary.md`

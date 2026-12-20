@@ -39,7 +39,10 @@ In `delta` mode, check only the commits after `<Previous round head>`.
   `## Gate waivers`. Not loosening: a suppression that is not new against the base (the base already had it on
   that line, which the diff moves or edits), removing entries from `eslint-suppressions.json`
   (pruning violations now fixed), and a setting change that spec.md's acceptance criteria ask
-  for (a risk path, so a human still sees it).
+  for (the approver sends that to a human). A kept suppression must still be needed for the same
+  rule (an edited line can hide a different violation under an old blanket `noqa` or
+  `eslint-disable-next-line`), and new logic placed inside an excluded scope (a file-level
+  `eslint-disable`, a `pragma: no cover` block, an `[ExcludeFromCodeCoverage]` class) is a `[blocker]`.
 - **Honest exemptions** — an exemption that actually carries testable behaviour (logic, branching,
   a public contract) is a `[blocker]`. Many legitimate exemptions in one job → `[nit]`: the
   spec's test seams are likely wrong.

@@ -253,7 +253,9 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    - `dashboard.html` is refreshed from the template on every setup (it holds no state);
    - offer (AskUserQuestion) a `.claude/settings.json` that prompts teammates to install this
      plugin. If accepted, ship it as a PR from branch `factory/setup` and **flag it for human
-     review** (it is config) — never commit it to `main`.
+     review** (it is config) — never commit it to `main`. Build that branch in its own worktree,
+     `git worktree add .worktrees/factory-setup -b factory/setup origin/main` (reuse it when it
+     exists), so the main checkout stays on `main`; every setup change below goes there too.
 3. Skills dir is the bundled library: `${CLAUDE_SKILL_DIR}/library` (resolve to an absolute path).
    Check it has `grilling`, `grill-with-docs`, `to-spec`, `implement`, `tdd`, `code-review`,
    `to-tickets`, `domain-modeling`, `plain-writing`. Missing → the plugin install is broken; stop and say so.
@@ -392,7 +394,9 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    hooks. Jobs promoted after this start from that `main`. Jobs already in flight on `main` lack
    the tool: tell each builder `Base changed: rebase onto origin/main, re-run tests and the quality
    gate, push --force-with-lease --force-if-includes origin factory/<id>, note it in build.md`
-   before its next round (stacked jobs get it through **Base moved**). Write
+   before its next round (stacked jobs get it through **Base moved**). A job with no builder yet
+   (`spec`, `ux-design`, `ux-design-review`): rebase its worktree yourself (`git -C .worktrees/<id>
+   rebase origin/main`), as **Base moved** does for a job in `spec`. Write
    `git_hooks: <framework>: pre-commit <checks>; pre-push <checks>`. A re-run while `factory/setup`
    is still open → push to that branch and PR; never open a second one.
    **UX design system** (when `has_ui: yes`): look for `docs/ux-design-system.md`, `docs/design-system*`, token/theme files
@@ -517,7 +521,8 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    **Pending setup.** `factory/profile.md` has a `pending factory/setup PR #<n>` or `pending #<issue>`:
    that PR or the issue's PR merged → do setup's **Setup PR merged** step now (fill the fields,
    turn the hooks on); still open → say once in the report that the gate or hooks are off until it
-   merges.
+   merges. `git_hooks` says `red-commits-blocked` → warn before promoting: every new job will stop
+   at its first `red` commit, after its spec and design work.
    **Stuck.** `F stuck --minutes 60`: for each job listed, check its agent is still running; one
    that died → re-spawn that step once, then flag "stuck in <stage>".
 2. **Promote.** `F ready --max-parallel <max_parallel>`. For each `start`/`stack` line create
@@ -656,13 +661,17 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       (the fix diff `<prevSha>..<sha>` only). Exit 3 → **flag** "review rounds exhausted".
    2. *Tests, once.* Run the profile's `test` command in `.worktrees/<id>` yourself (the `coverage`
       command instead, when set — it runs the tests too), then `lint` and `typecheck` (skip each
-      that is `none`, pending or not), and write `round-N/tests.txt`: per command its line, `sha`,
+      that is `none`, pending or not — except a `pending #<N>: <cmd>` for this job's own issue: run
+      that `<cmd>` too), and write `round-N/tests.txt`: per command its line, `sha`,
       `exit: <code>` and last ~40 lines of output; then one `exit: <code>` line, 0 only when every
-      command exited 0. Hash `git -C .worktrees/<id> diff HEAD` before and after: it changed → a
-      profile command rewrote tracked files (not check-only; new untracked files such as snapshots
-      or caches do not count) → `git -C .worktrees/<id> checkout -- .`, spawn no reviewers, and
-      stop the run: tell the user once to make `<cmd>` check-only in profile.md (every job would
-      hit it).
+      command exited 0. Before the first command, `git -C .worktrees/<id> diff HEAD` must be empty
+      (the builder left tracked edits uncommitted) — not empty before → run nothing, and tell the
+      builder to commit or discard them and push. Hash it again after: it changed → a profile
+      command rewrote tracked files (not check-only; new untracked files such as snapshots or
+      caches do not count) → `git -C .worktrees/<id> checkout -- .` (safe: the tree was clean),
+      spawn no reviewers, and stop the run: tell the user once to make `<cmd>` check-only in
+      profile.md (every job would hit it). The round stays open with no tests verdict; the next
+      `run` starts again at this step for it.
       `F round-set <id> tests=PASS|FAILED`. Red → no reviewers: `F transition <id> build`,
       `SendMessage` `builder-<id>`: `Round N: tests or the quality gate are red at <sha> — factory/jobs/<id>/round-N/tests.txt. Fix, commit, push, update build.md ("Round N fixes").`
       Then round N+1. (Reviewers read tests.txt instead of each running the suite in the same tree.)
@@ -697,7 +706,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
         counts, and `F transition <id> approve` refuses it) → `F transition <id> build`, `SendMessage` `builder-<id>`:
         `Round N reviews are in factory/jobs/<id>/round-N/. Fix every [blocker], re-run tests and the quality gate, commit, push, update build.md ("Round N fixes").`
         (If it can't be resumed, spawn a fresh `builder` named `builder-<id>` with the same message
-        plus "read build.md for your previous work".) Then **Base moved** for its dependents, then
+        plus "read build.md for your previous work" and its `Gate:` line from **Build**, if any.) Then **Base moved** for its dependents, then
         review round N+1 (`F round-start` refusing with exit 3 → **flag** "reviews still CHANGES
         after N rounds").
       - All three PASS → **UX test**.

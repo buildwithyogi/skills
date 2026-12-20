@@ -484,6 +484,36 @@ class SkillRulesTest(unittest.TestCase):
         step5 = b.split("## Resolving conflicts")[1].split("\n5. ")[1].split("\n6. ")[0]
         self.assertIn("quality gate", step5)
 
+    def test_spec_asked_setting_change_always_reaches_a_human(self):
+        for name in ("builder", "reviewer-code", "approver"):
+            self.assertNotIn("a risk path, so a human still sees it",
+                             re.sub(r"\s+", " ", read("agents", name + ".md")), name)
+        self.assertIn("regardless of path", re.sub(r"\s+", " ", read("agents", "approver.md")))
+
+    def test_make_it_green_command_runs_in_the_round_too(self):
+        step = self.skill.split("2. *Tests, once.*")[1].split("3. *Inputs, once")[0]
+        self.assertIn("pending #<N>: <cmd>", step)
+        self.assertIn("and its `Gate:` line", self.skill)
+
+    def test_pending_fill_rebases_jobs_without_a_builder(self):
+        merged = self._setup_para("Setup PR merged")
+        self.assertIn("no builder yet", merged)
+
+    def test_gate_check_needs_a_clean_tree_and_resumes(self):
+        step = re.sub(r"\s+", " ", self.skill.split("2. *Tests, once.*")[1].split("3. *Inputs, once")[0])
+        self.assertIn("not empty before", step)
+        self.assertIn("the next `run`", step)
+
+    def test_kept_suppressions_and_excluded_scopes(self):
+        rc = re.sub(r"\s+", " ", read("agents", "reviewer-code.md"))
+        self.assertIn("same rule", rc)
+        self.assertIn("excluded scope", rc)
+
+    def test_setup_branch_worktree_and_red_commit_warning(self):
+        self.assertIn(".worktrees/factory-setup", self.skill)
+        run = self.skill.split("### `run`")[1].split("2. **Promote.**")[0]
+        self.assertIn("red-commits-blocked", run)
+
     def test_plugin_manifest(self):
         m = json.loads(read(".claude-plugin", "plugin.json"))
         self.assertEqual(m["name"], "software-factory")

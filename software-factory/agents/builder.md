@@ -83,7 +83,7 @@ lowered threshold, no changed lint, type or coverage setting (in its own file or
 Not loosening: a suppression that is not new against the base (the base already had it on
 that line, which the diff moves or edits), removing entries from `eslint-suppressions.json`
 (pruning violations now fixed), and a setting change that spec.md's acceptance criteria ask
-for (a risk path, so a human still sees it).
+for (the approver sends that to a human).
 The one exception is a **waiver**: a `round-*/human-note.md` that allows a named suppression or
 setting for a named file or line. Use exactly that, and list it under `## Gate waivers` in build.md.
 Your prompt may add `Gate: also run <cmd>.` (a ticket that makes a pending gate command pass): run
