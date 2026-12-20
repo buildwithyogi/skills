@@ -323,9 +323,12 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    |---|---|---|---|
    | Python | `ruff check .` (+ `ruff format --check .`) | `mypy .` (or `pyright`) | `pytest --cov --cov-fail-under=80` (`pytest-cov`) |
    | TypeScript / JavaScript | `eslint .` (typescript-eslint) | `tsc --noEmit` (TS only) | `vitest run --coverage --coverage.thresholds.lines=80` (`@vitest/coverage-v8`), or `jest --coverage --coverageThreshold='{"global":{"lines":80}}'` |
+   | .NET (C#/F#) | `dotnet format --verify-no-changes` (+ the SDK's Roslyn analyzers, `EnforceCodeStyleInBuild`) | `dotnet build -warnaserror` | `dotnet test /p:CollectCoverage=true /p:Threshold=80 /p:ThresholdType=line` (`coverlet.msbuild`) |
 
-   Any other stack → do not guess: ask the user (AskUserQuestion) which lint, typecheck and
-   coverage tools to use, offering that ecosystem's common choices and `none`. Tools the user
+   Any other stack → do not guess from memory: use WebSearch to find that ecosystem's most
+   established, maintained lint, typecheck and coverage tools (official docs and widely used
+   projects; current versions), then ask the user (AskUserQuestion) which to use, offering the top
+   choices with a one-line reason and source each, and `none`. Tools the user
    accepts are added (dev dependency + minimal config) in the `factory/setup` PR, flagged for human
    review — never committed to `main`. Until that PR merges, the new tool's field stays `none`
    (job branches start from `main`, which lacks it); re-run setup after the merge to fill it in.

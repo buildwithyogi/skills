@@ -350,9 +350,11 @@ class SkillRulesTest(unittest.TestCase):
 
     def test_setup_recommends_gate_tools_per_stack(self):
         gate = self.skill.split("**Quality gate** (`lint`")[1].split("**Git hooks**")[0]
-        for tool in ("ruff", "mypy", "pytest-cov", "eslint", "tsc --noEmit", "@vitest/coverage-v8"):
+        for tool in ("ruff", "mypy", "pytest-cov", "eslint", "tsc --noEmit", "@vitest/coverage-v8",
+                     "dotnet format --verify-no-changes", "-warnaserror", "coverlet"):
             self.assertIn(tool, gate, tool)
         self.assertIn("other stack", gate)
+        self.assertIn("WebSearch", gate)
         self.assertIn("AskUserQuestion", gate)
         self.assertIn("factory/setup", gate)
 
