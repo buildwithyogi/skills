@@ -25,13 +25,13 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
 ## This folder
 | Path | What |
 |---|---|
-| `profile.md` | repo profile (stack, test cmd, conventions, `risk_globs`, `no_ci`, skills dir) — written by setup |
+| `profile.md` | repo profile (stack, test cmd, quality gate `lint`/`typecheck`/`coverage` (default 80%), `git_hooks`, conventions, `risk_globs`, `no_ci`, skills dir) — written by setup |
 | `board.json` | job state; written only by the state script (`factory.py`), which refuses illegal moves; drives the dashboard |
 | `events.jsonl`, `metrics.json` | append-only log of every state change; rounds / cycle time / escalation / flaky rates |
 | `run.lock/` | present while a factory run is in progress (one scheduler per repo) |
 | `backlog.md` | local mirror of ready tickets for `/factory run` |
 | `plans/<slug>/` | `decisions.md` (grilling output) and `plan.md` (planner ticket breakdown) |
-| `jobs/<id>/` | `spec.md`, `ux-design.md` + `ux-design.html` + `ux-design/` (UI jobs), `build.md`, `round-N/tests.txt`, `round-N/review-*.md`, `round-N/ux-test.md` + `evidence/`, `round-N/ci.md`, `decision.md` |
+| `jobs/<id>/` | `spec.md`, `ux-design.md` + `ux-design.html` + `ux-design/` (UI jobs), `build.md`, `round-N/tests.txt` (tests + quality gate), `round-N/review-*.md`, `round-N/ux-test.md` + `evidence/`, `round-N/ci.md`, `decision.md` |
 | `ux.lock/` | present while a UX test runs (single instance) |
 | `.ux-tools/` | Playwright + Chromium for the ux-tester (installed by setup) |
 | `dashboard.html` | visual board (refreshed from the plugin on every setup) |
@@ -56,12 +56,17 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
   test, max review rounds), and reviews → approval → merge are pinned to one commit — anything
   pushed after approval goes back to review.
 - **Guard hook** (`hooks/guard.py`, PreToolUse on Bash): for the factory's agents always, and for
-  your session while a run is in progress, blocks pushes to `main`, `--force`, `--no-verify`,
+  your session while a run is in progress, blocks pushes to `main`, `--force`, `--no-verify` and other git-hook skips,
   `--admin`, agent-issued merges and merges not pinned with `--match-head-commit`. Outside a
   factory run it does nothing. It is a guardrail, not a sandbox — protect `main` on GitHub too
   (setup checks and tells you).
 - **Always a human**: diffs touching `risk_globs` (CI config, Dockerfiles, migrations, auth, …
   — edit the list in `profile.md`), and PRs with no CI unless the profile says `no_ci: allow`.
+- **Quality gate**: the builder runs the profile's `lint`, `typecheck` and `coverage` (default 80%
+  lines) before every push, so no PR opens red; each review round runs them again. Loosening the
+  gate (a suppression comment, a lowered threshold) is a review blocker unless a human waives it.
+  Setup picks the tools (Python, TypeScript/JavaScript and .NET defaults; other stacks are
+  researched) and offers git hooks: pre-commit = secret scan + format check, pre-push = the gate.
 - **Andon cord**: if `main`'s checks go red the factory halts promotions and merges until it is green.
 - **Metrics**: `python3 <plugin>/skills/factory/scripts/factory.py metrics` (also on the dashboard).
 

@@ -39,6 +39,49 @@ class CheckTest(unittest.TestCase):
                     "git push --no-verify origin factory/1-x"):
             self.assertTrue(self.blocked(cmd), cmd)
 
+    def test_hook_bypass(self):
+        for cmd in ("HUSKY=0 git commit -m x", "SKIP=mypy git commit -m x",
+                    "LEFTHOOK=0 git push origin factory/1-x", "LEFTHOOK_EXCLUDE=lint git commit -m x",
+                    "PRE_COMMIT_ALLOW_NO_CONFIG=1 git commit -m x",
+                    "SKIP_SIMPLE_GIT_HOOKS=1 git commit -m x",
+                    "env HUSKY=0 git -C .worktrees/1-x commit -m x",
+                    "export HUSKY=0 && git commit -m x",
+                    "git -c core.hooksPath=/dev/null commit -m x",
+                    "git -c core.hooksPath=/dev/null push origin factory/1-x",
+                    "git config core.hooksPath /dev/null", "git config --unset core.hooksPath",
+                    "git config unset core.hooksPath", "git config set core.hooksPath /tmp/x",
+                    "git --config-env=core.hooksPath=X commit -m x",
+                    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git commit -m x",
+                    "bash -c 'HUSKY=0 git commit -m x'", "sh -c \"git commit --no-verify -m x\"",
+                    "/usr/bin/git commit --no-verify -m x", "/usr/bin/git push origin main",
+                    "pre-commit uninstall", "rm .git/hooks/pre-push", "rm -rf .husky",
+                    "git rm -r .husky", "git -C .worktrees/1-x rm .pre-commit-config.yaml",
+                    "rm lefthook.yml", "chmod -x .githooks/pre-push"):
+            self.assertTrue(self.blocked(cmd), cmd)
+        # a token that merely ends in /git (an env value) is not the git executable
+        for cmd in ("GIT_DIR=/x/git git push origin main", "FOO=a/git git commit --no-verify -m x",
+                    "bash -lc 'git commit --no-verify -m x'", "bash -ec 'git push origin main'",
+                    "bash -lc \"bash -c 'HUSKY=0 git commit -m x'\""):
+            self.assertTrue(self.blocked(cmd, agent=False), cmd)
+        # setup (the orchestrator) writes, moves and chmods hook files; agents never do
+        for cmd in ("chmod +x .githooks/pre-push", "mv .husky/pre-commit .husky/pre-push",
+                    "rm .githooks/pre-commit"):
+            self.assertFalse(self.blocked(cmd, agent=False), cmd)
+            self.assertTrue(self.blocked(cmd, agent=True), cmd)
+        # agents never set core.hooksPath, not even to the repo's own folder
+        self.assertTrue(self.blocked("git config core.hooksPath .githooks", agent=True))
+        for ok in ("git commit -m 'HUSKY=0 is blocked'", "HUSKY=1 git commit -m x",
+                   "bash -c 'make test'", "rm -rf coverage", "git rm src/old.py",
+                   "pre-commit run --all-files"):
+            self.assertFalse(self.blocked(ok), ok)
+        # setup may remove a hook entry it replaces; agents never do
+        self.assertFalse(self.blocked("pre-commit install --allow-missing-config", agent=False))
+        self.assertFalse(self.blocked("SKIP=x make test"))
+        # setup (the orchestrator) turns on .githooks; agents never touch hooksPath
+        self.assertFalse(self.blocked("git config core.hooksPath .githooks", agent=False))
+        for read in ("git config core.hooksPath", "git config --get core.hooksPath"):
+            self.assertFalse(self.blocked(read), read)
+
     def test_agents_never_merge(self):
         cmd = "gh pr merge 5 --squash --delete-branch --match-head-commit " + SHA
         self.assertTrue(self.blocked(cmd, agent=True))
