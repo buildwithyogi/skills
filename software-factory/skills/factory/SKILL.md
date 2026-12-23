@@ -1,7 +1,7 @@
 ---
 name: factory
-description: Run the software factory — grill the user, write specs as GitHub issues with dependencies, design UI tickets for human approval first, build independent tickets in parallel, review, and merge only through PRs (flagged for a human when in doubt). Use for "/factory <feature>", "/factory plan <epic>", "/factory run", "/factory approve <id>", "/factory rework <id> <note>", "/factory ux-design-approve <id>", "/factory ux-design-rework <id> <notes>", "/factory ux-design-waive <id> <reason>", "/factory setup".
-argument-hint: "<feature> | plan <epic> | run | next | approve <job-id> | rework <job-id> <note> | ux-design-approve <job-id> | ux-design-rework <job-id> <notes> | ux-design-waive <job-id> <reason> | unlock | setup"
+description: Run the software factory — grill the user, write specs as GitHub issues with dependencies, design UI tickets for human approval first, build independent tickets in parallel, review, and merge only through PRs (flagged for a human when in doubt). Use for "/factory <feature>", "/factory plan <epic>", "/factory issue <N>", "/factory run", "/factory approve <id>", "/factory rework <id> <note>", "/factory ux-design-approve <id>", "/factory ux-design-rework <id> <notes>", "/factory ux-design-waive <id> <reason>", "/factory setup".
+argument-hint: "<feature> | plan <epic> | issue <N> | run | next | approve <job-id> | rework <job-id> <note> | ux-design-approve <job-id> | ux-design-rework <job-id> <notes> | ux-design-waive <job-id> <reason> | unlock | setup"
 disable-model-invocation: true
 ---
 
@@ -89,7 +89,7 @@ backtick, `$` and newline removed first. Never paste it inside double quotes.
 
 | Command | Use |
 | --- | --- |
-| `F add --id <issue>-<slug> --title … --issue N [--epic E --epic-base <sha> --plan <slug> --ticket T3 --blocked-by a,b]` | new job, stage `blocked` |
+| `F add --id <issue>-<slug> --title … --issue N [--epic E --epic-base <sha> --plan <slug> --ticket T3 --blocked-by a,b --imported]` | new job, stage `blocked` (`--imported` = job made from an existing issue by `/factory issue`; refused while the issue has a live job) |
 | `F ready --max-parallel N` | per blocked job: `start` / `stack` (+base) / `wait` (+why) |
 | `F transition <id> <stage> [--note …] [--external]` | move a job; `needs-human` needs `--note`; `--external` = a human merged/closed it on GitHub |
 | `F round-start <id> --sha <PR head> [--mode full]` | open review round N+1 pinned to a commit (stage → `review`); prints `full` or `delta` |
@@ -165,7 +165,7 @@ factory/jobs/<id>/ux-design.html         ux-designer: static mockup (illustratio
 factory/jobs/<id>/ux-design-system.md    ux-designer: proposed UX design system (ux-design-system job only)
 factory/jobs/<id>/ux-design/             ux-designer: shots/, issue-comment.md, round-<D>/ history; you: feedback-<D>.md
 factory/jobs/<id>/build.md            builder
-factory/jobs/<id>/round-N/tests.txt                         you: the round's test run (cmd, sha, exit code, output tail)
+factory/jobs/<id>/round-N/tests.txt                         you: the round's test + quality-gate run (per cmd: cmd, sha, exit code, output tail; then the overall exit)
 factory/jobs/<id>/round-N/{diff.patch,diffstat.txt,files.txt,log.txt,fix-diff.patch}  you: the change at the round's sha
 factory/jobs/<id>/round-N/review-{security,code,adversary}.md         reviewers
 factory/jobs/<id>/round-N/adversary/                        reviewer-adversary: throwaway repro scripts
@@ -253,7 +253,9 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    - `dashboard.html` is refreshed from the template on every setup (it holds no state);
    - offer (AskUserQuestion) a `.claude/settings.json` that prompts teammates to install this
      plugin. If accepted, ship it as a PR from branch `factory/setup` and **flag it for human
-     review** (it is config) — never commit it to `main`.
+     review** (it is config) — never commit it to `main`. Build that branch in its own worktree,
+     `git worktree add .worktrees/factory-setup -b factory/setup origin/main` (reuse it when it
+     exists), so the main checkout stays on `main`; every setup change below goes there too.
 3. Skills dir is the bundled library: `${CLAUDE_SKILL_DIR}/library` (resolve to an absolute path).
    Check it has `grilling`, `grill-with-docs`, `to-spec`, `implement`, `tdd`, `code-review`,
    `to-tickets`, `domain-modeling`, `plain-writing`. Missing → the plugin install is broken; stop and say so.
@@ -266,7 +268,13 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    stack: <language/framework, or "undecided" if no app code yet>
    install: <cmd or none>
    test: <cmd, or "undecided">
-   lint: <cmd or none>
+   lint: <cmd or none>              # quality gate: must exit 0 before a PR opens and in every round
+   typecheck: <cmd or none>         # quality gate, e.g. tsc --noEmit, mypy ., dotnet build -warnaserror
+   coverage: <cmd or none>          # quality gate: runs the tests and exits non-zero below the threshold (default 80% lines),
+                                    # e.g. pytest --cov=<package> --cov-fail-under=80, vitest run --coverage --coverage.thresholds.lines=80
+                                    # a gate field may read `none  # pending factory/setup PR #<n>: <cmd>`
+                                    # or `none  # pending #<issue>: <cmd>` — the command waits there until it can run
+   git_hooks: <framework: what runs at pre-commit / pre-push, or none, or pending factory/setup PR #<n>>   # builder: a hook failure is a gate failure
    has_ui: <yes|no|undecided>
    ux_design_system: <paths/URLs of the UX design system, or none>   # read by ux-designer, builder, reviewer-code
    max_parallel: 3
@@ -274,7 +282,10 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    no_ci: <human|allow>             # what a PR with no checks needs: a human approve, or nothing
    risk_globs: <git pathspec globs whose change always needs a human, comma-separated; default
                .github/**, **/Dockerfile*, **/docker-compose*.yml, deploy/**, infra/**, **/*.tf,
-               **/migrations/**, **/auth/**, **/.env*, plus this repo's own auth/payment/secret paths>
+               **/migrations/**, **/auth/**, **/.env*, the quality gate's and hooks' own config files
+               (**/ruff.toml, **/.ruff.toml, **/mypy.ini, **/.coveragerc, **/.eslintrc*, **/eslint.config.*,
+               **/eslint-suppressions.json, **/*.ruleset, **/.globalconfig, .husky/**, .githooks/**,
+               .pre-commit-config.yaml, lefthook.yml), plus this repo's own auth/payment/secret paths>
    # UX testing (only when has_ui: yes; otherwise all "none")
    ui_globs: <git pathspec globs that are UI, comma-separated, e.g. src/**/*.tsx, **/*.css, public/**, templates/**>
    ui_global: <files whose change can affect every screen, e.g. package.json, vite.config.*, tailwind.config.*, src/index.css, src/main.tsx>
@@ -310,6 +321,84 @@ Shape (written by `F`; shown so you can read it — `F show <id>` prints one job
    No Node → say so; UI jobs will be `BLOCKED` until it is fixed.
    `risk_globs`: start from the default, add what this repo's layout calls for, and confirm the
    list with the user in the same question.
+   **Quality gate** (`lint`, `typecheck`, `coverage`): detect each from the manifest scripts,
+   `Makefile`, lint/type configs and the coverage tool the stack uses; prefer the repo's own script
+   (`npm run typecheck`, `make lint`). Every gate command is **check-only**: no `--fix`, no
+   `--write`, no formatter without its check flag. `coverage` carries its threshold, so it fails by
+   exit code. Monorepo → each field is one command that covers every package (chain with `&&`, or
+   the workspace runner). The repo has no tool for one of them → recommend the stack's usual tool:
+
+   | Stack | lint | typecheck | coverage |
+   |---|---|---|---|
+   | Python | `ruff check .` (+ `ruff format --check .`) | `mypy .` (or `pyright`) | `pytest --cov=<package> --cov-fail-under=80` (`pytest-cov`; name the package, or the tests count as covered code) |
+   | TypeScript / JavaScript | `eslint .` (typescript-eslint) | `tsc --noEmit` (TS only; a solution-style `tsconfig.json` — `files: []` plus `references` — checks nothing: run `tsc --noEmit -p <config>` for each referenced config) | `vitest run --coverage --coverage.thresholds.lines=80` (`@vitest/coverage-v8`), or `jest --coverage --coverageThreshold='{"global":{"lines":80}}'` |
+   | .NET (C#/F#) | `dotnet format <sln> --verify-no-changes` (+ the SDK's Roslyn analyzers, `EnforceCodeStyleInBuild`) | `dotnet build <sln> -warnaserror` | `dotnet test <sln> /p:CollectCoverage=true /p:Threshold=80 /p:ThresholdType=line /p:ThresholdStat=total` (`coverlet.msbuild` in every test project; the template's `coverlet.collector` ignores these flags) |
+
+   .NET with several test projects: coverlet checks the threshold per test project, so one small
+   project fails the whole gate. Merge the results first (coverlet `MergeWith`, or ReportGenerator
+   with a minimum line-coverage threshold): look up the current flags (WebSearch) and verify the
+   command fails below the threshold and passes above it.
+   Any other stack → do not guess from memory: use WebSearch to find that ecosystem's most
+   established, maintained lint, typecheck and coverage tools (official docs and widely used
+   projects; current versions), then ask the user (AskUserQuestion) which to use, offering the top
+   choices with a one-line reason and source each, and `none`. Tools the user
+   accepts are added (dev dependency + minimal config) in the `factory/setup` PR, flagged for human
+   review — never committed to `main`. Until that PR merges, the new tool's field is
+   `none  # pending factory/setup PR #<n>: <cmd>` (job branches start from `main`, which lacks it).
+   **Verify each command** once, on `main` (a new tool: on the `factory/setup` branch): it exits 0;
+   `git status --porcelain` is the same after it as before (check-only; tool output such as
+   `.coverage`, `coverage/`, `htmlcov/`, `TestResults/` goes in `.gitignore` through the setup PR);
+   and `coverage` prints a coverage figure (none → it measures nothing; fix the command). One that
+   fails on `main` would fail every job → show the output and ask (AskUserQuestion):
+   - `lint`: record today's violations with the tool's own baseline in the setup PR (`ruff check
+     --add-noqa`; or `eslint --suppress-all` on ESLint 9.24+, and then put
+     `--pass-on-unpruned-suppressions` in `lint` so fixing a baselined violation does not fail the
+     gate) / a factory ticket that makes it green
+     (the field stays `none  # pending #<issue>: <cmd>` until it merges) / `none`;
+   - `typecheck`: that ticket / `none`;
+   - `coverage`: the threshold becomes the current figure minus 2 points, rounded down (headroom,
+     so a job that deletes well-covered code does not fail) / that ticket / `none`.
+   Confirm all three with the user.
+   **Git hooks** (after the quality gate; it reuses its commands). Look for hooks that exist:
+   `.husky/`, `.pre-commit-config.yaml`, `lefthook.yml`, `.overcommit.yml`, `simple-git-hooks` in
+   `package.json`, `git config core.hooksPath`, and non-`.sample` files in `.git/hooks/` (local only,
+   not shared). Read what each runs at pre-commit and pre-push. Show it and ask (AskUserQuestion):
+   add or complete the hooks as a PR (recommended) / keep what exists / none. The hooks:
+   - pre-commit = a staged-file secret scan and the formatter's check (when the repo has a
+     formatter). Secret scan: the framework's own hook (pre-commit's `gitleaks` or `detect-secrets`
+     hook, which installs the tool), else `gitleaks git --pre-commit --staged` — that needs the
+     binary: check `command -v gitleaks` and tell the user how to install it;
+   - pre-push = `lint`, `typecheck` and `coverage` (or `test`) — the builder's gate, at the same
+     point. Only commands that are live: never a pending one (it is red on `main`, or not there yet).
+   Lint, typecheck and the tests stay out of pre-commit: the builder's TDD `red` commit holds a
+   test for code that does not exist yet (a signature-only stub at most, which can still trip an
+   unused-parameter rule), and the guard blocks `--no-verify` and the hook skip variables. An
+   existing pre-commit that runs them → say so and offer to move them to pre-push; if the user
+   keeps them, say in the same question that every job will stop at its first `red` commit
+   (`GATE-BLOCKED`), and record `red-commits-blocked` in `git_hooks`.
+   Every hook must pass where its config is absent (the orphan `factory-evidence` branch):
+   pre-commit → install with `--allow-missing-config`; own `.githooks/` scripts exit 0 when their
+   config or manifest is missing. A hook that runs the gate needs the tools installed, so every
+   worktree that pushes — a job's, the docs worktree, `factory/setup` — runs the profile's
+   `install` before its first push. Use the framework the repo has; none → husky for Node, pre-commit
+   for Python, else `.githooks/` scripts plus a README line `git config core.hooksPath .githooks`.
+   Only add or change hook entries; never drop an existing one. Ship it as a PR from branch
+   `factory/setup` (with the settings file when both are accepted) and flag it for human review
+   (it is config). Until it merges, `git_hooks: pending factory/setup PR #<n>`.
+   **Setup PR merged** (found by a setup re-run, or by `run`'s pending check): turn the hooks on in
+   the main checkout (`pre-commit install --allow-missing-config --hook-type pre-commit
+   --hook-type pre-push`, or the repo's `install` for husky's `prepare`, or `git config
+   core.hooksPath .githooks`). Fill only the fields that name that PR (a `pending #<issue>` field
+   waits for its own ticket's merge, then the same applies): verify each command on the merged
+   `main` first (exit 0, check-only, a coverage figure), then write it in, and add it to the
+   hooks. Jobs promoted after this start from that `main`. Jobs already in flight on `main` lack
+   the tool: tell each builder `Base changed: rebase onto origin/main, re-run tests and the quality
+   gate, push --force-with-lease --force-if-includes origin factory/<id>, note it in build.md`
+   before its next round (stacked jobs get it through **Base moved**). A job with no builder yet
+   (`spec`, `ux-design`, `ux-design-review`): rebase its worktree yourself (`git -C .worktrees/<id>
+   rebase origin/main`), as **Base moved** does for a job in `spec`. Write
+   `git_hooks: <framework>: pre-commit <checks>; pre-push <checks>`. A re-run while `factory/setup`
+   is still open → push to that branch and PR; never open a second one.
    **UX design system** (when `has_ui: yes`): look for `docs/ux-design-system.md`, `docs/design-system*`, token/theme files
    (`tokens.*`, `theme.*`, `tailwind.config.*`, CSS custom-property files), a component library in
    the manifest (MUI, Chakra, Radix, shadcn, Ant, a workspace UI package) and Storybook
@@ -378,6 +467,37 @@ finds `factory/plans/<slug>/decisions.md`). If the grilling showed it changes UI
 `needs-ux-design` label and `F set <id> uxDesignNeed=yes`. Then run `run`: the Spec step replaces
 the issue body with spec.md. No epic, no dependencies.
 
+### `issue <N>` — import an existing GitHub issue
+
+Use an issue that already exists as the job's issue. Create no new issue. Keep every word the
+human wrote on it.
+
+1. Ensure setup. Read the issue: `gh issue view <N> --json number,title,body,state,labels,comments,url`.
+2. **Refuse** when the issue is closed, or `F show` already has a live job (not `merged`/`closed`)
+   with issue `<N>`: point the user to `run` / `rework`. (`F add` refuses that case too.)
+3. **Ask, then go on.** If the issue has the `in-progress` label or a linked open PR
+   (`gh pr list --state open --search "#<N>"`, plus the issue's closing PR references), tell the
+   user what you found. Ask (AskUserQuestion): proceed / cancel. On proceed, the factory makes its
+   own branch and PR. It never touches the existing PR.
+4. Job id `<id>` = `<N>-<slug>`, slug = kebab of the issue title (≤4 words). If `F show` already
+   has that id (an old `merged`/`closed` job of this issue), add `-r2`, `-r3`, … until it is free.
+   The plan dir is the whole job id, `factory/plans/<id>/`, so two issues with the same title never
+   share a decisions.md, and the docs branch is `factory/docs-<id>`.
+5. Dependencies, before any grilling: read the issue's native "blocked by" links. Blockers that are
+   board jobs go to `--blocked-by`. An open blocker that is not a board job → tell the user and
+   ask: wait for it (stop here; nothing is labelled or written) / ignore it.
+6. Run **Grill**, seeded from the issue, with `<id>` as its slug. Before the first question, write
+   `factory/plans/<id>/decisions.md` with `Source: #<N>` and the issue's own statements and
+   acceptance criteria (body and comments) as draft decisions. Ask only what the issue, its
+   comments and the code leave open: a complete issue gets one short confirmation round; an empty
+   or one-line body gets a full grill. The docs-PR rule of Grill applies unchanged.
+7. Labels, only now: `gh issue edit <N> --add-label factory,in-progress`. If the grilling showed it
+   changes UI, add `needs-ux-design`.
+8. `F add --id <id> --title '<issue title>' --issue <N> --plan <id> --imported [--blocked-by …]`
+   (the title is free text: quote it as the **F** rules say). For a UI change, `F set <id>
+   uxDesignNeed=yes`. Then run `run`. The Spec step appends the spec to the issue body; it never
+   replaces the human's text.
+
 ### `run` (alias `next`) — the scheduler
 
 **Run lock first.** `F lock run acquire --owner "<session label you pick once, e.g. run-<ISO time>>"`.
@@ -398,6 +518,11 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    red: <checks>"` and tell the user; none and a halt is set → `F halt clear`. While halted nothing
    is promoted or merged (`F ready` and `F merge-check` refuse); jobs in flight keep going up to
    `pr-open`. Never try to fix `main` yourself.
+   **Pending setup.** `factory/profile.md` has a `pending factory/setup PR #<n>` or `pending #<issue>`:
+   that PR or the issue's PR merged → do setup's **Setup PR merged** step now (fill the fields,
+   turn the hooks on); still open → say once in the report that the gate or hooks are off until it
+   merges. `git_hooks` says `red-commits-blocked` → warn before promoting: every new job will stop
+   at its first `red` commit, after its spec and design work.
    **Stuck.** `F stuck --minutes 60`: for each job listed, check its agent is still running; one
    that died → re-spawn that step once, then flag "stuck in <stage>".
 2. **Promote.** `F ready --max-parallel <max_parallel>`. For each `start`/`stack` line create
@@ -410,13 +535,17 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    a single message** so independent tickets truly run in parallel. As each agent returns,
    advance only that job; others keep going. Each job's steps:
 
-   **Spec.** (stage `spec`, set by Promote.) Write the issue body to `factory/jobs/<id>/ticket.md`. Spawn
+   **Spec.** (stage `spec`, set by Promote.) Write the issue body, without the factory block (the text from `<!-- factory:spec:start -->` to `<!-- factory:spec:end -->`, markers included), to `factory/jobs/<id>/ticket.md`. Spawn
    `spec-writer`: `Job <id>. Decisions: factory/plans/<slug>/decisions.md. Ticket: factory/jobs/<id>/ticket.md (GitHub #<N>). Write factory/jobs/<id>/spec.md.`
    - `OPEN QUESTIONS` in spec.md → pause **that job only**, grill the user on them (append to
      decisions.md, ADR if warranted via a docs PR), re-run the spec-writer.
    - No `## Acceptance Criteria` otherwise → flag.
    - Post spec.md on the issue as a comment starting `<!-- factory:spec -->` (edit the same
-     comment on re-runs). For a single `<feature>` job, also make it the issue body.
+     comment on re-runs). For a single `<feature>` job (not imported), also make it the issue body. For an
+     **imported** job (`F show <id>` has `imported: true`), never replace the body: append
+     spec.md to it inside a block — `<!-- factory:spec:start -->`, `## Factory spec`, spec.md,
+     `<!-- factory:spec:end -->` (an empty body gets just the block). On a re-run,
+     replace only the text between the markers; every byte outside them stays.
    - *Design needed?* Read the issue's labels **now, once** (`gh issue view <N> --json labels`).
      `uxDesignNeed=yes` when spec.md says `UI: yes` **or** the issue has `needs-ux-design`;
      otherwise `no`. `F set <id> uxDesignNeed=<yes|no>` (refused when it would loosen an earlier
@@ -489,6 +618,8 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
 
    **Build.** `F transition <id> build` (refused for a UI job without an approved design that
    still matches spec.md and ux-design.md — go back to **UX design**). Spawn `builder` named `builder-<id>`: `Job <id>. Branch factory/<id>, worktree .worktrees/<id>, Base branch <base>, issue #<N>. Read factory/jobs/<id>/spec.md, build it in the worktree, push, open the PR against <base>, write factory/jobs/<id>/build.md.`
+   — plus ` Gate: also run <cmd>.` for each profile field that reads `pending #<N>: <cmd>` for this
+   job's own issue (the "make it green" ticket gates itself on the command it makes pass).
    Record the PR number (`F set <id> pr=<n>`). Builder reports a push/PR failure → flag.
    - Reply `SPEC-GAP: n` (build.md starts with `## SPEC GAP`): the spec is wrong or silent on
      something material and the builder stopped instead of guessing. `F transition <id> spec`,
@@ -504,6 +635,10 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
      **UX design review**. After approval, `F transition <id> build` and `SendMessage` `builder-<id>`:
      `Design updated for your UX DESIGN GAP: re-read ux-design.md and continue.` A second UX-DESIGN-GAP on the
      same point → flag.
+   - Reply `GATE-BLOCKED: <command or hook>` — **on any builder reply**, this one or a later resume
+     (review fixes, CI fix, conflict, rebase, rework): the builder cannot pass the quality gate or a
+     git hook without loosening it, and pushed nothing. Its reason is under `## Doubts` in build.md
+     → flag. Never send it back to push: it would only answer `GATE-BLOCKED` again.
 
    **Review round N** (start N=1; until `F round-start` opens it, N = the job's `round` + 1).
    1. *Pin, then CI first.* `SHA=$(git -C .worktrees/<id> rev-parse HEAD)`; it must equal the PR's
@@ -524,10 +659,21 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       `$SHA`) — it prints the
       mode: **full** (round 1, and the first round after a rework, restack or rebase) or **delta**
       (the fix diff `<prevSha>..<sha>` only). Exit 3 → **flag** "review rounds exhausted".
-   2. *Tests, once.* Run the profile's `test` command in `.worktrees/<id>` yourself and write
-      `round-N/tests.txt`: the command, `sha`, `exit: <code>`, last ~40 lines of output.
+   2. *Tests, once.* Run the profile's `test` command in `.worktrees/<id>` yourself (the `coverage`
+      command instead, when set — it runs the tests too), then `lint` and `typecheck` (skip each
+      that is `none`, pending or not — except a `pending #<N>: <cmd>` for this job's own issue: run
+      that `<cmd>` too), and write `round-N/tests.txt`: per command its line, `sha`,
+      `exit: <code>` and last ~40 lines of output; then one `exit: <code>` line, 0 only when every
+      command exited 0. Before the first command, `git -C .worktrees/<id> diff HEAD` must be empty
+      (the builder left tracked edits uncommitted) — not empty before → run nothing, and tell the
+      builder to commit or discard them and push. Hash it again after: it changed → a profile
+      command rewrote tracked files (not check-only; new untracked files such as snapshots or
+      caches do not count) → `git -C .worktrees/<id> checkout -- .` (safe: the tree was clean),
+      spawn no reviewers, and stop the run: tell the user once to make `<cmd>` check-only in
+      profile.md (every job would hit it). The round stays open with no tests verdict; the next
+      `run` starts again at this step for it.
       `F round-set <id> tests=PASS|FAILED`. Red → no reviewers: `F transition <id> build`,
-      `SendMessage` `builder-<id>`: `Round N: tests are red at <sha> — factory/jobs/<id>/round-N/tests.txt. Fix, commit, push, update build.md ("Round N fixes").`
+      `SendMessage` `builder-<id>`: `Round N: tests or the quality gate are red at <sha> — factory/jobs/<id>/round-N/tests.txt. Fix, commit, push, update build.md ("Round N fixes").`
       Then round N+1. (Reviewers read tests.txt instead of each running the suite in the same tree.)
    3. *Inputs, once, and adversary workspace.* Write the change into the round folder so no reviewer
       recomputes it; line 1 of each file is `head <sha>`, the rest is the command's output:
@@ -558,9 +704,9 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    6. *Route.*
       - Any CHANGES (a round opened under 0.9.x can still hold a `ux` verdict — a `ux` CHANGES
         counts, and `F transition <id> approve` refuses it) → `F transition <id> build`, `SendMessage` `builder-<id>`:
-        `Round N reviews are in factory/jobs/<id>/round-N/. Fix every [blocker], re-run tests, commit, push, update build.md ("Round N fixes").`
+        `Round N reviews are in factory/jobs/<id>/round-N/. Fix every [blocker], re-run tests and the quality gate, commit, push, update build.md ("Round N fixes").`
         (If it can't be resumed, spawn a fresh `builder` named `builder-<id>` with the same message
-        plus "read build.md for your previous work".) Then **Base moved** for its dependents, then
+        plus "read build.md for your previous work" and its `Gate:` line from **Build**, if any.) Then **Base moved** for its dependents, then
         review round N+1 (`F round-start` refusing with exit 3 → **flag** "reviews still CHANGES
         after N rounds").
       - All three PASS → **UX test**.
@@ -571,7 +717,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    - in `spec` (nothing built yet): `git -C .worktrees/<dep> rebase factory/<id>` yourself;
    - in `needs-human`: leave it, add to its PR comment that its base moved;
    - otherwise: `F transition <dep> build` (if not already there), `SendMessage` its builder
-     `Base changed: rebase onto factory/<id>, re-run tests, push --force-with-lease --force-if-includes origin factory/<dep>, note it in build.md`
+     `Base changed: rebase onto factory/<id>, re-run tests and the quality gate, push --force-with-lease --force-if-includes origin factory/<dep>, note it in build.md`
      (fresh builder if it can't be resumed); its next review round is `--mode full`. This does
      not reset its round budget (it is not a human rework).
 
@@ -617,7 +763,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       `F round-set <id> uxTest=<verdict>`:
       - `PASS` → **Approve**.
       - `CHANGES` and rounds left (`F show <id>` → `roundsLeft` > 0) → `F transition <id> build`, `SendMessage` `builder-<id>`:
-        `Round N UX test failed: factory/jobs/<id>/round-N/ux-test.md (screenshots in round-N/evidence/). Fix every [blocker], re-run tests, commit, push, update build.md ("Round N fixes").`
+        `Round N UX test failed: factory/jobs/<id>/round-N/ux-test.md (screenshots in round-N/evidence/). Fix every [blocker], re-run tests and the quality gate, commit, push, update build.md ("Round N fixes").`
         Then **Base moved**, **Review round N+1** (all three reviewers, delta mode), then UX test again.
       - `CHANGES` and no rounds left → **flag** "UX test still CHANGES after N rounds".
       - `BLOCKED`, missing file, or anything else → re-spawn once only if the file is missing;
@@ -677,7 +823,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
    4. *Route by category.*
       - `code`/`test`/`lint`/`build`, **before the round opens** → the job is already in `build`
         and no round is used. `SendMessage` `builder-<id>`:
-        `Round N CI failed on PR #<pr>: factory/jobs/<id>/round-N/ci.md (<category>: <one-line reason>). Fix the cause, re-run tests locally, commit, push, update build.md ("Round N CI fix").`
+        `Round N CI failed on PR #<pr>: factory/jobs/<id>/round-N/ci.md (<category>: <one-line reason>). Fix the cause, re-run tests and the quality gate locally, commit, push, update build.md ("Round N CI fix").`
         (Can't be resumed → fresh builder as in the review step.) Then **Base moved**, then
         **Review round N** again from step 1 (same N). `F ci` exited 3 (`MAX_CI_FIXES` used) →
         no message: **flag** "CI still failing after 3 fixes (<category>): <reason>".
@@ -694,7 +840,7 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
       `git log --oneline <merge-base>..origin/<base> -- <files>` (the commits on the base that
       collided). Then by exit code:
       - 11 → route as `code` with the message
-        `Round N: PR #<pr> conflicts with <base> in <files> — factory/jobs/<id>/round-N/ci.md. Rebase onto origin/<base> and resolve by intent (builder.md "Resolving conflicts"), re-run tests, push --force-with-lease --force-if-includes origin factory/<id>, update build.md ("Round N conflict fix").`
+        `Round N: PR #<pr> conflicts with <base> in <files> — factory/jobs/<id>/round-N/ci.md. Rebase onto origin/<base> and resolve by intent (builder.md "Resolving conflicts"), re-run tests and the quality gate, push --force-with-lease --force-if-includes origin factory/<id>, update build.md ("Round N conflict fix").`
         A rebase rewrites history, so the next round opens with `--mode full` (step 1 as
         usual: the CI gate, then `F round-start … --mode full`), and run
         **Base moved** for its dependents.
@@ -771,7 +917,9 @@ Repeat until nothing is runnable or in flight (`next` = at most one new job):
 
 Each ticket was verified alone; this verifies them together on `main`.
 1. `git -C <main> pull --ff-only`; `git worktree add --detach .worktrees/epic-<epic> origin/main`;
-   run the `test` command there → `factory/plans/<slug>/epic-tests.txt`.
+   run the `test` command there (the `coverage` command instead, when set), then `lint` and
+   `typecheck`, in the same format as a round's tests.txt → `factory/plans/<slug>/epic-tests.txt`,
+   with the same `diff HEAD` check (there it means the profile, not the epic, is at fault).
 2. Spawn `reviewer-adversary` (name `epic-<epic>`): `Epic mode. Epic #<epic>, plan factory/plans/<slug>/plan.md, decisions factory/plans/<slug>/decisions.md. Diff <epicBase>..origin/main. Attack worktree .worktrees/epic-<epic>. Tests: factory/plans/<slug>/epic-tests.txt. Write factory/plans/<slug>/epic-check.md.`
 3. Remove the worktree. Post epic-check.md on the epic issue (`<!-- factory:epic-check -->`).
    Tests green and `VERDICT: PASS` → close the epic. Otherwise leave it open, label it
@@ -787,7 +935,12 @@ flagged with no review round at its PR head (the pre-round **CI gate**: 3 CI fix
 `ci-config`/`permissions`/`infra` failure) gets only `/factory rework <id> "<note>"` — once the
 human has fixed the cause, the rework runs the gate and the reviewers; `F decision … --human`
 refuses a commit no round reviewed. Leave
-the PR **open**. Jobs stacked on or blocked by this one keep waiting (the readiness table).
+the PR **open**. No PR yet (a first build that stopped with `GATE-BLOCKED`) → label and comment on
+the issue instead, and offer only `/factory rework <id> "<note>"`: a note that grants a gate waiver
+(builder.md "Quality gate") lets the builder go on. A `GATE-BLOCKED` job with a PR gets the same:
+only `/factory rework <id> "<note>"` — approving would merge a head without the blocked fix.
+Jobs stacked on or blocked by this one keep
+waiting (the readiness table).
 
 ### `approve <job-id>`
 
@@ -841,7 +994,9 @@ Only on the user's explicit command — never on your own. Take the run lock.
    `factory/jobs/<id>/round-N/human-note.md` (a blocker by definition). Remove `needs-human-review`.
 2. Take the run lock; `F rework <id>` (stage `build`, or `ux-design` when the job needs a design it
    has no valid approval for — then run **UX design** first; round budget reset). `SendMessage` `builder-<id>` (or re-spawn it):
-   `Human feedback is in factory/jobs/<id>/round-N/human-note.md. Address it, re-run tests, commit, push, update build.md.`
+   `Human feedback is in factory/jobs/<id>/round-N/human-note.md. Address it, re-run tests and the quality gate, commit, push, update build.md.`
+   No PR yet (the first build stopped with `GATE-BLOCKED`) → append ` No PR yet: open the PR against <base>.`
+   and record its number (`F set <id> pr=<n>`) before the round.
 3. Continue with **Review round N** (`F round-start` numbers it N and picks full mode after a
    rework; the human note sits in the same round folder), with MAX_ROUNDS counted from this rework.
 4. Once this job's new tip is pushed, run **Base moved** for every job stacked on it.

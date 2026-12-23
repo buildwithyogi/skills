@@ -30,6 +30,19 @@ In `delta` mode, check only the commits after `<Previous round head>`.
   `!= null` alone, checks only that a mock was called), is a `[blocker]`.
 - **No weakening** — a test changed between its red and green commits so it asserts less
   (loosened values, deleted assertions, added skip/only) is a `[blocker]`.
+- **Quality gate not loosened** — the diff adds a suppression (`noqa`, `type: ignore`,
+  `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `pragma: no cover`, `#pragma warning disable`,
+  `[ExcludeFromCodeCoverage]`, `NOSONAR`) or changes a lint, type or coverage setting (a lowered
+  threshold, a disabled rule, an excluded path — in its own file or in `pyproject.toml`,
+  `package.json`, `tsconfig*.json`, `Directory.Build.props`, `.editorconfig`): a `[blocker]`,
+  unless a `round-*/human-note.md` waives that exact line or file and build.md lists it under
+  `## Gate waivers`. Not loosening: a suppression that is not new against the base (the base already had it on
+  that line, which the diff moves or edits), removing entries from `eslint-suppressions.json`
+  (pruning violations now fixed), and a setting change that spec.md's acceptance criteria ask
+  for (the approver sends that to a human). A kept suppression must still be needed for the same
+  rule (an edited line can hide a different violation under an old blanket `noqa` or
+  `eslint-disable-next-line`), and new logic placed inside an excluded scope (a file-level
+  `eslint-disable`, a `pragma: no cover` block, an `[ExcludeFromCodeCoverage]` class) is a `[blocker]`.
 - **Honest exemptions** — an exemption that actually carries testable behaviour (logic, branching,
   a public contract) is a `[blocker]`. Many legitimate exemptions in one job → `[nit]`: the
   spec's test seams are likely wrong.

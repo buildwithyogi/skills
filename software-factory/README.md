@@ -44,13 +44,13 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
 ## What setup creates in your project (`factory/`)
 | Path | What |
 |---|---|
-| `profile.md` | repo profile (stack, test cmd, conventions, `risk_globs`, `no_ci`, skills dir) — written by setup |
+| `profile.md` | repo profile (stack, test cmd, quality gate `lint`/`typecheck`/`coverage` (default 80%), `git_hooks`, conventions, `risk_globs`, `no_ci`, skills dir) — written by setup |
 | `board.json` | job state; written only by the state script (`factory.py`), which refuses illegal moves; drives the dashboard |
 | `events.jsonl`, `metrics.json` | append-only log of every state change; rounds / cycle time / escalation / flaky rates |
 | `run.lock/` | present while a factory run is in progress (one scheduler per repo) |
 | `backlog.md` | local mirror of ready tickets for `/factory run` |
 | `plans/<slug>/` | `decisions.md` (grilling output) and `plan.md` (planner ticket breakdown) |
-| `jobs/<id>/` | `spec.md`, `ux-design.md` + `ux-design.html` + `ux-design/` (UI jobs), `build.md`, `round-N/tests.txt`, `round-N/review-*.md`, `round-N/ux-test.md` + `evidence/`, `round-N/ci.md`, `decision.md` |
+| `jobs/<id>/` | `spec.md`, `ux-design.md` + `ux-design.html` + `ux-design/` (UI jobs), `build.md`, `round-N/tests.txt` (tests + quality gate), `round-N/review-*.md`, `round-N/ux-test.md` + `evidence/`, `round-N/ci.md`, `decision.md` |
 | `ux.lock/`, `.ux-tools/` | single-instance UX-test lock; Playwright + Chromium for the ux-tester |
 | `dashboard.html` | visual board (refreshed from the plugin on every setup) |
 
@@ -77,7 +77,7 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
   session run as the orchestrator agent always, and for any other session while a run is in
   progress, blocks pushes to `main` (by name, or as `HEAD` while
   on it), pushes that name no branch, `--force`, force pushes outside `factory/*` or without
-  `--force-if-includes`, `--no-verify`,
+  `--force-if-includes`, `--no-verify` and other git-hook skips (`HUSKY=0`, `SKIP=`, `-c core.hooksPath`),
   `--admin`, agent-issued merges, merges not pinned with `--match-head-commit`, and conflict
   "resolutions" that pick a side (`--ours`/`--theirs`, `-X ours|theirs`, `rebase --skip`). Outside a
   factory run it does nothing. It is a guardrail, not a sandbox — protect `main` on GitHub too
@@ -88,6 +88,11 @@ grill (you) ─► ADRs + decisions ─► planner ─► GitHub epic + ticket i
   or the job has conflicted more than twice. The planner chains tickets that edit the same hot spot.
 - **Always a human**: diffs touching `risk_globs` (CI config, Dockerfiles, migrations, auth, …
   — edit the list in `profile.md`), and PRs with no CI unless the profile says `no_ci: allow`.
+- **Quality gate**: the builder runs the profile's `lint`, `typecheck` and `coverage` (default 80%
+  lines) before every push, so no PR opens red; each review round runs them again. Loosening the
+  gate (a suppression comment, a lowered threshold) is a review blocker unless a human waives it.
+  Setup picks the tools (Python, TypeScript/JavaScript and .NET defaults; other stacks are
+  researched) and offers git hooks: pre-commit = secret scan + format check, pre-push = the gate.
 - **Andon cord**: if `main`'s checks go red the factory halts promotions and merges until it is green.
 - **Metrics**: `python3 <plugin>/skills/factory/scripts/factory.py metrics` (also on the dashboard).
 
@@ -133,6 +138,7 @@ in **Design review** without holding a parallel slot. You answer with
 /software-factory:factory plan "Todo app with tags"  # grill → ADRs → epic + ticket issues, then run
 /software-factory:factory run                        # run every ready ticket in parallel (next = one)
 /software-factory:factory "Add rate limiting"        # grill, then run one feature directly
+/software-factory:factory issue 57                   # import existing issue #57; keeps its text, appends the spec
 /software-factory:factory approve 42-rate-limiting    # job id = <issue number>-<slug>
 /software-factory:factory ux-design-approve 43-settings  # approve a UI job's design
 /software-factory:factory ux-design-rework 43-settings "denser table, keep filters visible"
